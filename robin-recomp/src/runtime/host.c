@@ -175,10 +175,79 @@ static void shim_ExitProcess(void) {
  * address native code cannot call, and it would replace the host's report. */
 static void shim_SetUnhandledExceptionFilter(void) { g_eax = 0; g_esp += 4 + 4; }
 
+/* ---- the language --------------------------------------------------------
+ * The game works in a folder named by language (2047 English, 1045 Polish), with its
+ * texts, voices and movies: the one its registry value Language names, else the first
+ * there is (sub_004090D0). The editions also differ in files they share a place for:
+ * the fonts (the Polish ones have the Polish letters, and the English .tfn, which name
+ * SimSun, would be taken instead), Interface\\Default.res and four files of three levels.
+ * So a second language brings its own of these in <language>\\Edition (build.ps1 puts
+ * them there), and they are read in place of Data's while it is on. Its Fonts folder
+ * stands for the whole of Data's. `language=1045` in robin_recomp.ini, or F10. */
+static const struct { const char* dir; const char* name; } g_languages[] = {   /* the game's order */
+    { "1031", "Deutsch" }, { "2047", "English" }, { "1036", "Francais" }, { "1040", "Italiano" },
+    { "2070", "Portugues" }, { "3082", "Espanol" }, { "1049", "Russian" }, { "1041", "Japanese" },
+    { "1029", "Czech" }, { "1045", "Polski" }, { "1046", "Portugues (Brasil)" }, { "1028", "Chinese (traditional)" },
+    { "1042", "Korean" }, { "2052", "Chinese (simplified)" }, { "1054", "Thai" },
+};
+enum { LANGUAGES = sizeof g_languages / sizeof *g_languages };
+static int g_language = -1;
+static const char* g_language_arg;       /* --language 1045 */
+static char g_edition[MAX_PATH];         /* <game>\\<language>\\Edition, or "" */
+static char g_data[MAX_PATH];            /* <game>\\Data\\ */
+
+static int is_dir(const char* p) {
+    DWORD a = GetFileAttributesA(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+static int language_there(int i, int own) {   /* own: the one the game was installed with */
+    char p[MAX_PATH];
+    _snprintf(p, sizeof p - 1, "%s\\%s", g_game_dir, g_languages[i].dir);
+    p[sizeof p - 1] = 0;
+    if (!is_dir(p)) return 0;
+    strncat(p, "\\Edition", sizeof p - strlen(p) - 1);
+    return !own || !is_dir(p);
+}
+static void language_start(void) {
+    char v[16];
+    present_ini_get("game", "language", "", v, sizeof v);
+    if (g_language_arg) strncpy_s(v, sizeof v, g_language_arg, _TRUNCATE);
+    for (int i = 0; i < LANGUAGES; i++) if (!strcmp(v, g_languages[i].dir) && language_there(i, 0)) g_language = i;
+    for (int i = 0; i < LANGUAGES && g_language < 0; i++) if (language_there(i, 1)) g_language = i;
+    if (g_language < 0) return;
+    _snprintf(g_data, sizeof g_data - 1, "%s\\Data\\", g_game_dir);
+    _snprintf(g_edition, sizeof g_edition - 1, "%s\\%s\\Edition", g_game_dir, g_languages[g_language].dir);
+    if (!is_dir(g_edition)) g_edition[0] = 0;
+    printf("  language %s (%s)%s\n", g_languages[g_language].name, g_languages[g_language].dir,
+           g_edition[0] ? ", with the shared files of its own edition" : "");
+}
+/* The file to open for p: the edition's own, where it has one. */
+static const char* edition_file(const char* p, char* out) {
+    char full[MAX_PATH];
+    size_t n = strlen(g_data);
+    if (!p || !g_edition[0] || !GetFullPathNameA(p, sizeof full, full, NULL) || _strnicmp(full, g_data, n)) return p;
+    if (_snprintf(out, MAX_PATH - 1, "%s\\%s", g_edition, full + n) < 0) return p;
+    out[MAX_PATH - 1] = 0;
+    return !_strnicmp(full + n, "Interface\\Fonts", 15) || GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES ? out : p;
+}
+static void shim_FindFirstFileA(void) {
+    char own[MAX_PATH];
+    g_eax = (uint32_t)(uintptr_t)FindFirstFileA(edition_file((const char*)(uintptr_t)ARG(0), own),
+                                                (WIN32_FIND_DATAA*)(uintptr_t)ARG(1));
+    g_esp += 4 + 2 * 4;
+}
+static void shim_AddFontResourceA(void) {
+    char own[MAX_PATH];
+    g_eax = (uint32_t)AddFontResourceA(edition_file((const char*)(uintptr_t)ARG(0), own));
+    g_esp += 4 + 4;
+}
+
 /* The log names every file opened for writing (the saves, the settings) and every
  * open that fails. */
 static void shim_CreateFileA(void) {
     const char* p = (const char*)(uintptr_t)ARG(0);
+    char own[MAX_PATH];
+    if (!(ARG(1) & GENERIC_WRITE)) p = edition_file(p, own);
     g_eax = (uint32_t)(uintptr_t)CreateFileA(p, ARG(1), ARG(2), (LPSECURITY_ATTRIBUTES)(uintptr_t)ARG(3), ARG(4),
                                              ARG(5), (HANDLE)(uintptr_t)ARG(6));
     DWORD err = GetLastError();
@@ -203,6 +272,25 @@ static void shim_SystemParametersInfoA(void) {
  * 0x004091D8) and its sound settings. Served from robin.reg beside the host
  * (native32_registry), made on the first run; nothing is written to the real
  * registry, and no administrator rights are needed. */
+/* Language there is always the chosen one (language_start). */
+static void registry_language(const char* file) {
+    static char text[65536];
+    char line[1024];
+    size_t n = 0;
+    FILE* f = fopen(file, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f) && n + strlen(line) + 64 < sizeof text) {
+        if (!_strnicmp(line, "\"Language\"=", 11)) continue;
+        n += (size_t)sprintf(text + n, "%s", line);
+        if (line[0] == '[') {
+            _strlwr(line);
+            if (strstr(line, "\\robin hood 1.0]")) n += (size_t)sprintf(text + n, "\"Language\"=\"%s\"\n", g_languages[g_language].dir);
+        }
+    }
+    int whole = feof(f);
+    fclose(f);
+    if (whole && (f = fopen(file, "w"))) fwrite(text, 1, n, f), fclose(f);
+}
 static int registry_setup(void) {
     char file[MAX_PATH];
     _snprintf(file, sizeof file - 1, "%s\\robin.reg", g_host_dir);
@@ -214,6 +302,7 @@ static int registry_setup(void) {
         fclose(f);
         printf("  made %s\n", file);
     }
+    if (g_language >= 0) registry_language(file);
     return native32_registry(file);
 }
 
@@ -284,6 +373,7 @@ static void picture_start(void) {
         present_ini_set("display", "shape", now);
     }
 }
+#define LANGUAGE_ID 100
 static void picture_menu(void* m) {
     char v[32];
     HMENU sub = CreatePopupMenu();
@@ -292,8 +382,51 @@ static void picture_menu(void* m) {
         if (!g_pictures[i].label) AppendMenuA(sub, MF_SEPARATOR, 0, NULL);
         else AppendMenuA(sub, MF_STRING | (!strcmp(v, g_pictures[i].key) ? MF_CHECKED : 0), i + 1, g_pictures[i].label);
     AppendMenuA((HMENU)m, MF_POPUP, (UINT_PTR)sub, "Picture size (from the next start)");
+    int there = 0;
+    for (int i = 0; i < LANGUAGES; i++) there += language_there(i, 0);
+    if (there < 2) return;                               /* nothing to choose from */
+    sub = CreatePopupMenu();
+    for (int i = 0; i < LANGUAGES; i++)
+        if (language_there(i, 0))
+            AppendMenuA(sub, MF_STRING | (i == g_language ? MF_CHECKED : 0), LANGUAGE_ID + i, g_languages[i].name);
+    AppendMenuA((HMENU)m, MF_POPUP, (UINT_PTR)sub, "Language");
+}
+/* The program again, once this one has ended (it waits for it: start_after). Out of the job
+ * native32_hold_image keeps this process in, which ends all in it with the first process. */
+#define AFTER_ENV "ROBIN_AFTER"
+static char g_start_dir[MAX_PATH];
+static void start_again(void) {
+    char me[MAX_PATH], pid[16];
+    STARTUPINFOA si = { sizeof si };
+    PROCESS_INFORMATION pi;
+    GetModuleFileNameA(NULL, me, MAX_PATH);
+    _snprintf(pid, sizeof pid, "%lu", GetCurrentProcessId());
+    SetEnvironmentVariableA(AFTER_ENV, pid);
+    if (CreateProcessA(me, GetCommandLineA(), NULL, NULL, TRUE, CREATE_BREAKAWAY_FROM_JOB, NULL, g_start_dir, &si, &pi)) {
+        AllowSetForegroundWindow(pi.dwProcessId);        /* its window may come in front */
+        fflush(stdout), fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), 0);       /* as the window's X does */
+    }
+    fprintf(stderr, "[host] could not start again (%lu)\n", GetLastError());
+    SetEnvironmentVariableA(AFTER_ENV, NULL);
+}
+static void start_after(void) {
+    char pid[16];
+    if (!GetEnvironmentVariableA(AFTER_ENV, pid, sizeof pid)) return;
+    SetEnvironmentVariableA(AFTER_ENV, NULL);
+    HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, strtoul(pid, NULL, 10));
+    if (p) WaitForSingleObject(p, 10000), CloseHandle(p);
+}
+static void language_command(int i) {
+    if (i == g_language || !language_there(i, 0)) return;
+    present_ini_set("game", "language", g_languages[i].dir);
+    if (!g_headless && MessageBoxW((HWND)present_window(),
+            L"The game has to start again for the other language. Anything not saved is lost. Start it again now?\n\n"
+            L"Gra musi uruchomi\x0107 si\x0119 ponownie. Niezapisany post\x0119p przepadnie. Uruchomi\x0107 teraz?",
+            L"Robin Hood", MB_YESNO | MB_ICONQUESTION) == IDYES) start_again();
 }
 static void picture_command(int id) {
+    if (id >= LANGUAGE_ID && id < LANGUAGE_ID + LANGUAGES) { language_command(id - LANGUAGE_ID); return; }
     if (id >= 1 && id <= (int)(sizeof g_pictures / sizeof *g_pictures))
         present_ini_set("display", "picture", g_pictures[id - 1].key);
 }
@@ -712,6 +845,8 @@ static native32_shim_t g_shims[] = {
     { "PeekMessageA", shim_PeekMessageA },
     { "GetMessageA", shim_GetMessageA },
     { "SetCursorPos", shim_SetCursorPos },
+    { "FindFirstFileA", shim_FindFirstFileA },
+    { "AddFontResourceA", shim_AddFontResourceA },
     { "ShowCursor", shim_ShowCursor },
     { "CreateEventA", shim_CreateEventA },
     { "ShowWindow", shim_ShowWindow },
@@ -980,6 +1115,11 @@ static DWORD WINAPI control_thread(LPVOID unused) {
                 GetCursorInfo(&ci);
                 printf("[post] vk %02X: menu %s, Windows' pointer %s\n", x, present_menu_open ? "open" : "closed", ci.flags & CURSOR_SHOWING ? "shown" : "hidden");
             } else if (sscanf(line, "trace %d", &x) == 1) native32_trace_native = x;
+            else if (sscanf(line, "language %d", &x) == 1) {      /* as F10's, without the question; not in --headless */
+                for (int i = 0; i < LANGUAGES; i++)
+                    if (atoi(g_languages[i].dir) == x && i != g_language)
+                        present_ini_set("game", "language", g_languages[i].dir), start_again();
+            }
             else if (!strcmp(line, "close")) PostMessageA(g_game_hwnd, WM_CLOSE, 0, 0);
             else if (!strcmp(line, "quit")) ExitProcess(0);
         }
@@ -1158,7 +1298,7 @@ static void cmdline_add(const char* a) {
 static void usage(void) {
     printf("usage: robin [--run] [--game DIR] [--rebased DIR] [--watchdog S] [--shot S FILE.bmp]\n"
            "           [--profile S N] [--classic] [--fps N]\n"
-           "           [--control FILE] [--headless] [--picture WxH|game]\n"
+           "           [--control FILE] [--headless] [--picture WxH|game] [--language 2047|1045]\n"
            "           [--native] [--lift-range LO HI]...   (bisecting a lift bug)\n"
            "           [--native-trace] [--callbacks] [-- GAME ARGS...]\n"
            "Installed (game.recomp.img beside it) it runs the game at once; options it does\n"
@@ -1175,6 +1315,8 @@ int main(int argc, char** argv) {
     const char* rebased = NULL;
     GetModuleFileNameA(NULL, g_host_dir, MAX_PATH);
     { char* s = strrchr(g_host_dir, '\\'); if (s) *s = 0; }
+    GetCurrentDirectoryA(MAX_PATH, g_start_dir);
+    start_after();
     log_setup();
     present_load_settings();   /* the ini beside the program; the command line wins */
     {
@@ -1197,6 +1339,7 @@ int main(int argc, char** argv) {
         if (passthrough) { if (nextra < 16) strcpy_s(extra[nextra++], MAX_PATH, argv[i]); continue; }
         int n = recomp_trace_arg(argc, argv, i);
         if (n) { i += n - 1; continue; }
+        if (!strcmp(argv[i], "--language") && i + 1 < argc) { g_language_arg = argv[++i]; continue; }
         if (!strcmp(argv[i], "--picture") && i + 1 < argc) { picture_set(argv[++i], 1); continue; }
         if (present_arg(argc, argv, &i)) continue;   /* --fullscreen, --windowed, --vsync 0|1, ... */
         if (!strcmp(argv[i], "--")) passthrough = 1;
@@ -1291,6 +1434,7 @@ static DWORD WINAPI game_thread(LPVOID unused) {
     printf("Robin Hood recomp host%s\n  lifted functions in dispatch: %u\n"
            "  game %s\n  image %s\n  command line %s\n",
            g_installed ? " (installed)" : "", recomp_dispatch_count, g_game_dir, g_image, g_guest_cmdline);
+    language_start();
     if (!registry_setup()) { fprintf(stderr, "no registry file\n"); return 1; }
 
     /* The system's ddraw.dll first: the game folder's is a wrapper of GOG's,

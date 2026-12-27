@@ -496,7 +496,8 @@ int native32_hold_image(const char* path, uint32_t base) {
     }
     HANDLE job = CreateJobObjectA(NULL, NULL);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim = { 0 };
-    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    /* A host that starts itself again (CREATE_BREAKAWAY_FROM_JOB) outlives this one. */
+    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     if (job) {
         SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim);
         AssignProcessToJobObject(job, pi.hProcess);

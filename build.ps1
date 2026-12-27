@@ -14,6 +14,8 @@
   4. Checks the new exe: it maps the game and binds every import.
   5. Replaces the game's Game.exe with the recompiled one. The original is
      kept beside it as Game.original.exe; -Restore puts it back.
+  6. Adds the other language (English or Polish) when extract\ or cd\ has that
+     edition too: F10, Language, in the game. -OneLanguage leaves it out.
 
   Nothing of the game is downloaded or uploaded: the C is made from your copy
   and stays on this machine.
@@ -37,6 +39,7 @@ param(
     [string]$Installer,           # a GOG setup_robin_hood_*.exe to unpack instead
     [ValidateSet('en', 'pl')]
     [string]$Language,            # which edition, when cd\ or extract\ has both (en first)
+    [switch]$OneLanguage,         # do not add the other edition's language to the game
     [switch]$CheckOnly,           # the requirements, nothing else
     [switch]$InstallMissing,      # winget/pip what is missing
     [switch]$NoInstall,           # build, do not touch the game folder
@@ -290,8 +293,7 @@ function Get-Installer {
     return $null
 }
 
-function Expand-Installer {
-    $inst = Get-Installer
+function Expand-Installer($inst = (Get-Installer)) {
     $out = Get-UnpackDir $inst
     $part = "$out.part"            # renamed when complete: a run cut short is not taken for the game
     Step "Unpacking $(Split-Path -Leaf $inst)"
@@ -429,6 +431,43 @@ function Assert-Writable($game) {
     catch { Die "cannot write to $game. Run this from a terminal opened as administrator (Program Files needs it)." }
 }
 
+# The game works in a folder named by language. A second edition's folder goes
+# beside it, with that edition's own version of the few files both keep in DATA in
+# <folder>\Edition: the host (language_start in host.c) reads those while that
+# language is on. An Edition folder also marks what was added here, for -Restore.
+$LanguageDirs = @{ en = '2047'; pl = '1045' }
+$EditionFiles = @('Interface\Default.res', 'Levels\H09_Not_VL.rhm', 'Levels\H09_Not_VL.scb',
+                  'Levels\S05_Yrk_EC.scb', 'Levels\Str02_Der_MP.scb')
+
+function Add-Language($game) {
+    foreach ($l in @('en', 'pl')) {
+        $name = $LanguageDirs[$l]
+        $dst = Join-Path $game $name
+        if (Test-Path -LiteralPath $dst) { continue }
+        $src = Join-Path $Root "extract\$l"
+        if (-not (Test-GameDir $src)) {
+            $inst = @(Get-ChildItem -LiteralPath (Join-Path $Root 'cd') -Filter 'setup_robin_hood_*.exe' -ErrorAction SilentlyContinue |
+                      Where-Object { (Split-Path -Leaf (Get-UnpackDir $_.FullName)) -eq $l })
+            if (-not $inst.Count) { continue }
+            if (-not (Get-Command innoextract -ErrorAction SilentlyContinue)) {
+                Warn "the other language is in $($inst[0].Name), but innoextract is not installed; left out"
+                continue
+            }
+            $src = Expand-Installer $inst[0].FullName
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $src $name))) { Warn "no folder $name in $src; that language is left out"; continue }
+        $part = "$dst.part"        # renamed when complete
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force }
+        Copy-Item -LiteralPath (Join-Path $src $name) -Destination $part -Recurse
+        $ed = Join-Path $part 'Edition'
+        New-Item -ItemType Directory -Force (Join-Path $ed 'Interface'), (Join-Path $ed 'Levels') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $src 'DATA\Interface\Fonts') -Destination (Join-Path $ed 'Interface\Fonts') -Recurse
+        foreach ($f in $EditionFiles) { Copy-Item -LiteralPath (Join-Path $src "DATA\$f") -Destination (Join-Path $ed $f) }
+        Move-Item -LiteralPath $part -Destination $dst
+        Ok "language added: $(@{ en = 'English'; pl = 'Polish' }[$l]) (F10, Language, in the game)"
+    }
+}
+
 function Install-Recomp($game) {
     Step "Installing into $game"
     Assert-NotRunning $game
@@ -455,6 +494,7 @@ function Install-Recomp($game) {
         Move-Item -LiteralPath $dd -Destination (Join-Path $game 'ddraw.gog.dll') -Force
         Ok "ddraw.dll (GOG's wrapper) set aside as ddraw.gog.dll"
     }
+    if (-not $OneLanguage) { Add-Language $game }
     [ordered]@{
         installed    = (Get-Date).ToString('s')
         original     = $OrigName
@@ -466,7 +506,7 @@ function Install-Recomp($game) {
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $game $Manifest) -Encoding UTF8
     Ok "$ExeName is now the recompiled game (with $ImageName beside it)"
     Info "start it as before (GOG Galaxy, the shortcut, or $exe)."
-    Info 'in the game: F10 the picture settings, F11 full screen.'
+    Info 'in the game: F10 the picture settings and the language, F11 full screen.'
     Info "undo: .\build.ps1 -Restore -GameDir `"$game`""
 }
 
@@ -484,6 +524,13 @@ function Restore-Original($game) {
     }
     foreach ($f in @($ImageName, $Manifest, 'robin.pdb', 'robin_recomp.log', 'robin_crash.log', 'robin.reg', 'robin_recomp.ini')) {
         Remove-Item -LiteralPath (Join-Path $game $f) -ErrorAction SilentlyContinue
+    }
+    foreach ($name in $LanguageDirs.Values) {      # a language added by Add-Language, never the game's own
+        $dir = Join-Path $game $name
+        if (Test-Path -LiteralPath (Join-Path $dir 'Edition')) {
+            Remove-Item -LiteralPath $dir -Recurse -Force
+            Ok "the added language $name taken out"
+        }
     }
     $h = Sha256 (Join-Path $game $ExeName)
     if ($h -eq $KnownSha) { Ok 'the original Game.exe is back (checksum matches); your saves are untouched' }

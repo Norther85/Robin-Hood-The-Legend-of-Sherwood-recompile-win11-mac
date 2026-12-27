@@ -215,6 +215,29 @@ Checked by script with a pretended pointer (control lines `point X Y`, `press`):
 Play. Checked by the user by hand (2026-12-27), after the last fix: the mouse works, in a mission too. Not
 reported on: sword fights (drawn with the mouse).
 
+### The language switch (2026-12-27)
+
+F10, "Language", when the game's folder has more than one; `language=1045` in `robin_recomp.ini` `[game]`; `--language 1045`
+for tests. It starts the game again, after asking.
+
+- The game goes into the folder its registry value `Language` names (sub_004090D0). `language_start` picks it, and
+  `registry_language` writes it into `robin.reg` before each start.
+- The files both editions keep in `DATA` but that differ (fonts, `Default.res`, four level files) come with the added
+  language in `<folder>\Edition`, and `edition_file` opens those (`CreateFileA` for reading, `FindFirstFileA`,
+  `AddFontResourceA`). `Edition\Interface\Fonts` stands for the whole folder: the Polish edition has no `.tfn`, and the English ones
+  would be used. The language without an `Edition` folder is the one the game was installed with, and the default.
+- `build.ps1` adds the other edition when `extract\` or `cd\` has it (some 250 MB); `-OneLanguage` does not; `-Restore` takes out
+  what has an `Edition` folder.
+- Checked by script: the Polish edition alone (menus, films list, the first mission's letters, with the Polish letters); one
+  copy with both, in Polish and in English; an English save loaded in Polish;
+  `build.ps1` on a copy of the Polish edition (English added, both start), and `-Restore` (every file as before). By hand (the user, 2026-12-27): F10,
+  Language, English to Polish, and the game came back in Polish.
+
+- The first try closed the game and did not bring it back: native32_hold_image keeps the game's process in a job that ends
+  everything in it with the first process, the new one too. The job now allows CREATE_BREAKAWAY_FROM_JOB and `start_again` uses
+  it (**toolkit fix**, native32.c, for the other projects). Checked by script in a real window, Polish to English, with the
+  control command `language 2047`.
+
 ### Processor and graphics card (2026-12-27)
 
 On a Ryzen 5 7500F and an RTX 5070, 1280x720 with FSR on a 3440x1440 screen:
