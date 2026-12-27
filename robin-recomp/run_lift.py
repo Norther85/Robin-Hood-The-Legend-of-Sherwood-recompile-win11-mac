@@ -42,7 +42,8 @@ WORK = os.path.join(_HERE, 'work')
 HOST_BODIES = {
     # The game's message function: its release build formats every error and warning
     # and drops all but the fatal ones. The host logs them (host.c, sub_005F8030).
-    'game.exe': {0x005F8030},
+    # 0x0055DBB0: the current player's profile; the host puts the wide picture's size in it.
+    'game.exe': {0x005F8030, 0x0055DBB0},
 }
 # A coroutine save the host implements (Discworld Noir's scheduler needed
 # one): calls to it get an eh32 landing pad. None here.

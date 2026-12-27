@@ -27,7 +27,12 @@ MODULES = {
 KNOWN = {'game.exe': 'b0963242470d96cdd8021e2cb81ccbc5e26b4fb2cb122febdec50ad30774f08e'}
 # Byte patches applied to the images, before lifting: (module, VA, the
 # original bytes, the new ones). Each is checked against the original.
-PATCHES = []
+PATCHES = [
+    # A mission's layout (0x0050A670) picks the leaves for the bottom of the screen by the
+    # picture's width: 640, 800 or 1024, nothing else. `jne` made `jb`: the ones for 1024 also
+    # for anything wider (host.c, draw_button, repeats them).
+    ('game.exe', 0x0050B57F, bytes.fromhex('752b'), bytes.fromhex('722b')),
+]
 
 
 def rebase(raw, base):

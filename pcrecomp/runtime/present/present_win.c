@@ -559,6 +559,16 @@ static LRESULT CALLBACK adopted_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_RBUTTONDOWN: case WM_RBUTTONUP:
         if (menu_click(lp)) { if (m == WM_RBUTTONUP) menu_at_mouse(); return 0; }
         break;
+    case WM_SETCURSOR:
+        if (present_title.draws_pointer && !s_attached && LOWORD(lp) == HTCLIENT) {
+            POINT p;
+            GetCursorPos(&p);
+            ScreenToClient(h, &p);
+            SetCursor(on_bars(MAKELPARAM(p.x, p.y)) ? LoadCursor(NULL, IDC_ARROW) : NULL);
+            return TRUE;
+        }
+        if (present_title.draws_pointer && !s_attached) return DefWindowProcA(h, m, wp, lp);   /* the frame's arrows */
+        break;
     case WM_EXITSIZEMOVE:
         remember_place();
         break;

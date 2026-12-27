@@ -311,6 +311,9 @@ void native32_input_key(int dik, int down);
 /* While cb answers 1 (the presenter's menu is open) the guest's mouse and
  * keyboard say nothing moved and nothing is pressed. */
 void native32_input_blocked(int (*cb)(void));
+/* The guest shares mouse and keyboard with Windows, and its pointer follows
+ * Windows' (dinput32.c). Before it makes its devices. */
+void native32_input_shared(int (*follow)(int axis, LONG* d), int (*press)(void));
 
 /* A look at every Windows -> guest call (a window procedure, a hook, ...):
  * in, at the guest stack's copy of its arguments before it runs; out, at

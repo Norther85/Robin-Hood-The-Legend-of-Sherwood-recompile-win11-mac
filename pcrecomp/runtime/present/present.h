@@ -73,6 +73,9 @@ typedef struct {
     int menu_key;             /* the game's own menu key (a set-1 code), when it is F10:
                                * the settings menu offers it first, as menu_label */
     const char* menu_label;
+    int draws_pointer;        /* 1: the game draws its own pointer, and Windows' is free (not
+                               * captured): Windows' is hidden over the picture of a window
+                               * taken over by present_show, and seen everywhere else */
     int shape_w, shape_h;     /* the first window's shape, at 85% of the work area's
                                * height; 0: 4:3 */
     int menu_anywhere;        /* 1: a right-click anywhere opens the settings (the game

@@ -79,8 +79,66 @@ static int di_kind(void* dev) {
     return 0;
 }
 
+/* native32_input_shared(follow, press): the guest shares the mouse and the
+ * keyboard with Windows. A full-screen game takes them for itself: Windows'
+ * pointer then stands still while the game is in front, and in a window nothing
+ * else on the screen can be reached; DISCL_NOWINKEY takes the Windows key too.
+ * - SetCooperativeLevel is made DISCL_NONEXCLUSIVE | DISCL_FOREGROUND.
+ * - follow(axis, &d): the guest's own pointer follows Windows'. d is how far it
+ *   has to go along axis 0 (x) or 1 (y), in the guest's pixels; it replaces the
+ *   movement the mouse reported. 0 returned: leave the movement as it is.
+ * - press(): 0 when a mouse button pressed now is not for the guest (outside its
+ *   picture); letting go always reaches it.
+ * - A key or button held as the guest loses the devices (Alt, of Alt+Tab) is let
+ *   go in another program: the guest hears so when it has them back.
+ * For buffered readers (GetDeviceData). */
+static int (*g_di_follow)(int axis, LONG* d);
+static int (*g_di_press)(void);
+static uint8_t g_di_held[3][256];           /* by kind and offset: told to the guest as down */
+static volatile LONG g_di_letgo[3];
+void native32_input_shared(int (*follow)(int, LONG*), int (*press)(void)) { g_di_follow = follow; g_di_press = press; }
+
+/* One read's events, before the guest sees them; returns how many are left. */
+static DWORD di_share(int kind, DWORD cb, void* rg, DWORD n) {
+    DWORD kept = 0;
+    int moved[2] = { 0, 0 };
+    for (DWORD j = 0; j < n; j++) {
+        DWORD* e = (DWORD*)((uint8_t*)rg + j * cb);
+        if (kind == 1 && (e[0] == 0 || e[0] == 4)) {
+            int axis = e[0] == 4;
+            LONG d;
+            if (g_di_follow(axis, &d)) e[1] = moved[axis]++ ? 0 : (DWORD)d;   /* the whole way at once */
+        } else if (kind == 2 || e[0] >= 12) {
+            int down = (e[1] & 0x80) != 0;
+            if (kind == 1 && down && !g_di_press()) continue;
+            if (e[0] < 256) g_di_held[kind][e[0]] = (uint8_t)down;
+        }
+        memmove((uint8_t*)rg + kept++ * cb, e, cb);
+    }
+    return kept;
+}
+/* What was held when the devices were lost, let go. */
+static DWORD di_let_go(int kind, DWORD cb, void* rg, DWORD want, DWORD flags) {
+    DWORD n = 0;
+    int left = 0;
+    for (int k = 0; k < 256; k++) {
+        if (!g_di_held[kind][k]) continue;
+        if (n == want) { left = 1; break; }
+        DWORD* e = (DWORD*)((uint8_t*)rg + n++ * cb);
+        memset(e, 0, cb);
+        e[0] = (DWORD)k, e[2] = GetTickCount();
+        if (!(flags & 1)) g_di_held[kind][k] = 0;
+    }
+    if (!left && !(flags & 1)) g_di_letgo[kind] = 0;
+    return n;
+}
+
 static HRESULT WINAPI di_acquire(void* self) {
     HRESULT hr = g_di_acquire(self);
+    if (g_di_follow && hr == 0 && di_kind(self)) {   /* S_FALSE: it had it already */
+        g_di_letgo[di_kind(self)] = 1;
+        di_signal(di_kind(self));
+    }
     return di_synth() && di_kind(self) ? 0 : hr;
 }
 static HRESULT WINAPI di_unacquire(void* self) {
@@ -88,6 +146,7 @@ static HRESULT WINAPI di_unacquire(void* self) {
     return di_synth() && di_kind(self) ? 0 : hr;
 }
 static HRESULT WINAPI di_coop(void* self, HWND w, DWORD flags) {
+    if (g_di_follow && di_kind(self)) flags = 0x6;   /* NONEXCLUSIVE | FOREGROUND */
     HRESULT hr = g_di_coop(self, w, flags);
     return di_synth() && di_kind(self) ? 0 : hr;
 }
@@ -122,6 +181,11 @@ static HRESULT WINAPI di_event(void* self, HANDLE ev) {
 static HRESULT WINAPI di_data(void* self, DWORD cb, void* rg, DWORD* n, DWORD flags) {
     int kind = di_synth() ? di_kind(self) : 0, i;
     if (!kind) {
+        int real = g_di_follow && rg && n && *n && cb >= 16 ? di_kind(self) : 0;
+        if (real && g_di_letgo[real]) {
+            DWORD k = di_let_go(real, cb, rg, *n, flags);
+            if (k) { *n = k; di_signal(real); return 0; }   /* called again for the rest */
+        }
         HRESULT hr = g_di_data(self, cb, rg, n, flags);
         if (hr >= 0 && n && di_shut(self)) {
             /* a button or key let go meanwhile is still let go */
@@ -134,6 +198,7 @@ static HRESULT WINAPI di_data(void* self, DWORD cb, void* rg, DWORD* n, DWORD fl
             }
             *n = kept;
         }
+        if (hr >= 0 && real && !(flags & 1)) *n = di_share(real, cb, rg, *n);
         return hr;
     }
     if (!n) return E_POINTER;
@@ -147,6 +212,7 @@ static HRESULT WINAPI di_data(void* self, DWORD cb, void* rg, DWORD* n, DWORD fl
         cur++;
     }
     if (!(flags & 1)) g_di_devs[i].seq = cur;           /* DIGDD_PEEK leaves them */
+    if (g_di_follow && rg && cb >= 16 && !(flags & 1)) got = di_share(kind, cb, rg, got);
     *n = got;
     return 0;
 }

@@ -17,8 +17,9 @@ and movies.** Nobody has played further than that. There is no Mac version yet.
 |---|---|
 | Game exe identified | `Game.exe`, GOG 80557 (game id 1207659008), v1.1, linked 2003-01-15, MSVC 6 with a static CRT, DirectDraw. The same file in the English and the Polish release |
 | Recompiled to C | 33,367 functions, **0 lift errors**, 95.9% of the code range |
-| Windows: works, played by hand | sound, movies, menus, the first mission with map scrolling |
+| Windows: works, played by hand | sound, movies, menus, the first mission with map scrolling, the wide picture (1280x720), the mouse free to leave the window |
 | Windows: works, checked by script | intro, menus, the first mission (briefing, walking, scrolling) at the 25 pictures a second the game asks for, saving and loading, leaving. English and Polish |
+| Windows: wide pictures, checked by script | 1152x648, 1280x720 and 1408x792: the first mission; at 1408x792 also the smallest map and a save from 1024x768 |
 | Windows: installer, checked by script | from the installer in `cd\` to an installed game in 5 minutes; both editions; undoing it leaves the game's files as they were |
 | Windows: not checked | full screen and scaling, fights, every mission after the first |
 | Mac | not yet |
@@ -62,8 +63,21 @@ It goes through these steps:
 
 If PowerShell refuses to run scripts, use `build.cmd` with the same options.
 
-In the game, **F10** opens the picture's settings and **F11** is full screen (neither has been
-looked at on screen in this game yet).
+In the game, **F10** opens the picture's settings and **F11** is full screen.
+
+**Picture size**: the game starts in widescreen, 1280x720, which shows more of the map to the sides. To
+change it: F10, *Picture size*, then start the game again. The same setting is `picture=1280x720` under
+`[display]` in `robin_recomp.ini`, beside the game.
+
+| | |
+|---|---|
+| `1280x720` | wide, the default; zooming out only in Lincoln, Leicester and York |
+| `1152x648` | wide, experimental; zooming out in Nottingham too |
+| `1408x792` | wide, experimental; the widest that fits every map, zooming out as at 1280x720 |
+| `640x480`, `800x600`, `1024x768` | normal, as in 2002 |
+| `game` | normal, the size chosen in the game's own Options |
+
+Wider is not offered: the smallest maps are 1408 pixels wide. The picture is scaled up to the window or the screen.
 
 ## What is where
 
@@ -83,4 +97,6 @@ cd/, extract/          your installer, and the game unpacked (gitignored)
   rights holders.
 - Recompilation toolkit: **sp00nz** ([pcrecomp](https://github.com/sp00nznet/pcrecomp)),
   MIT. See `pcrecomp/NOTICE` and `pcrecomp/LICENSES/`.
+- [Greenwood](https://github.com/sergio-asenjo/Greenwood), a decompilation of the same exe, read to
+  understand the game; none of its code is used here.
 - Licence of this project's own code: MIT, see `LICENSE`.

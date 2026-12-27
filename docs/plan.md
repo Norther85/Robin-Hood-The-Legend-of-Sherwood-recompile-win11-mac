@@ -76,7 +76,7 @@ What it asks of the system (imports of `Game.exe`):
 
 ## Pipeline
 
-1. **rebase** (done): 0x00400000 to 0x006C7000, no patches.
+1. **rebase** (done): 0x00400000 to 0x006C7000, one patch (0x0050B57F, "Wide pictures" below).
 2. **catalog** (done, 155 s): 33,366 functions, 95.9% of the code range. 13,775 C++
    exception stubs and funclets (destructors, mostly: 15 functions catch), where
    Jagged Alliance 2 was C.
@@ -162,6 +162,74 @@ No function has to be added. What was compared:
 This rules out a missing function as far as the file shows it. It says nothing about a wrongly
 translated instruction: only playing does. The scripts are in `work/` (`ghcov.py`, `ghrest.py`).
 
+### Wide pictures (2026-12-27)
+
+`picture=` in `robin_recomp.ini` `[display]`, or F10, "Picture size", from the next start. The default is `1280x720`;
+`1152x648` and `1408x792` are offered as experimental; `640x480`, `800x600`, `1024x768` are the game's normal ones, and
+`game` leaves the choice to the game's Options (the user's decision, 2026-12-27). `--picture WxH` takes any size, for tests.
+
+- **Where the size is**: two floats in the player's profile, +0x54 and +0x58 of what 0x0055DBB0 returns, at 0x104 of
+  `Data\Savegame\Profiles`. The host writes 0x0055DBB0 itself (`HOST_BODIES` in `run_lift.py`) and puts the size in
+  there. With the setting off, a wide size left in a profile goes back to 1024x768.
+- **The strip of leaves** along the bottom: only 1024 had the full one (0x0050B57F, `jne`, patched to `jb` in
+  `rebase.py`), and it left a black gap on anything wider: `draw_button` in `host.c` repeats it to the corner.
+- **The limit is the maps**, whose first two words in `Levels\Day\*.map` are width and height: Croisement01 and 03
+  1408x960, Croisement02 1792x1152, Sherwood 1920x1088, Derby 1920x2752, Nottingham 2304x3520, Lincoln 2944x2176,
+  Leicester 3136x1984, York 3136x2318. The view is the picture less 80 rows. So 1408 is the widest for all;
+  1920x1080 runs the first mission, but is wider than the two smallest maps, and is not offered.
+- **Zooming out** needs a map of twice the view (0x004C7CF0). At 1280 and 1408 only Lincoln, Leicester and York have
+  that; at 1152 Nottingham too, as at 1024.
+- **Checked by script** at 1408x792: menu, new player, Load, Options, Graphics; the first mission, scrolling with keys and
+  mouse, zooming out; loading a save made at 1024x768; the smallest map (Croisement01 with the files of its mission
+  Emb01 put in the first mission's place, in a test copy); choosing 1024x768 in the game's Graphics menu during a
+  mission, which changes nothing. That menu marks none of its three sizes then and logs "unknown screen resolution":
+  harmless. 1152x648: menu and first mission. 800x600 and 1024x768 with the setting off: as before.
+- **Speed**: 24.6 pictures a second of the 25 the game asks for at 1920x1080, 30% of one core (13.5% at 800x600).
+- **Not checked**: the window's new shape on screen (tests are hidden), and later missions.
+- The user has seen the F10 item and picked 1280x720 with it.
+- Menus keep their size in the middle of a wide picture, and movies are 640x480.
+
+### The mouse was held (2026-12-27)
+
+The user could not take the mouse out of the window, close it, or easily leave with Alt+Tab. The game sets its DirectInput
+mouse `EXCLUSIVE | FOREGROUND` and its keyboard with `NOWINKEY`: Windows' pointer stands still while it is in front,
+and the Windows key is dead. In `host.c`, with `native32_input_shared` in the toolkit:
+
+- Both devices are made `NONEXCLUSIVE | FOREGROUND`, so Windows' pointer is free.
+- The game's pointer (0x006C1300, floats, picture pixels; its thread 0x005F09E0) follows Windows' one. Each movement event
+  gets the distance between the two instead of the mouse's own. Setting the place alone is not enough: the missions
+  add the movements up themselves.
+- The map scrolls with the pointer on the last pixel. Up to 40 pixels outside the window counts as that; further out the
+  pointer is parked 8 pixels inside, so the map stands still.
+- A button pressed outside the picture's window is not passed on. Keys held when the game loses the devices (Alt) are let go.
+- `ShowCursor` is only counted, and the presenter hides Windows' pointer over the picture only (`draws_pointer`).
+- `ShowWindow(SW_RESTORE)` at each return is left out unless the window is minimized: it would undo a maximized one.
+
+- `SetCursorPos` does nothing. A mission calls it at every step (0x0050F98E, 25 a second) with the middle of the window: with
+  the game's pointer following Windows', both stuck there. The user found it; the pretended pointer had hidden it.
+- The input thread's events are made without their names, "Mouse Event" and "Keyboard Event": named ones are shared by all
+  programs. With two copies open one of them stayed in the loading picture (seen once); without the names two copies
+  loaded the first mission side by side (one run).
+
+Checked by script with a pretended pointer (control lines `point X Y`, `press`): places, the edge, scrolling, a click on
+Play. Checked by the user by hand (2026-12-27), after the last fix: the mouse works, in a mission too. Not
+reported on: sword fights (drawn with the mouse).
+
+### Processor and graphics card (2026-12-27)
+
+On a Ryzen 5 7500F and an RTX 5070, 1280x720 with FSR on a 3440x1440 screen:
+
+- The user's own game: 16 to 20% of one core (1.6% of the processor), 1.5% of the graphics card, some 200 MB of memory.
+- A hidden test: a mission in front 16 to 19% of one core at 24.9 of the 25 pictures a second it asks for; behind another
+  program 1 to 4%.
+- 85% of the samples are in 0x0050F710, the game's main loop, which also does the waiting. No need to optimize.
+
+### Greenwood
+
+https://github.com/sergio-asenjo/Greenwood is a matching decompilation of this same `Game.exe` (same sha256). It has no
+licence: read it to understand the game, copy nothing. Its function list has 12 that ours lacks, all in the
+pieces nothing reaches (above), which confirms the comparison with Ghidra. It was used here for the zoom rule and the map size.
+
 ## The installer (`build.ps1`)
 
 From Jagged Alliance 2's, with these differences, which its own could use too:
@@ -204,3 +272,5 @@ Local fixes, to go to the other projects and upstream, all in `runtime/native32`
    The other projects have not shown this: the user saw no black picture in any of them, though Windows has set the
    same flag on this PC for Commandos' and Dune 2000's exe. Why they are spared was not looked into. They do not
    need the change; if one ever turns black once installed, look here first.
+6. `native32_input_shared(follow, press)` in `dinput32.c`: a game that takes the mouse for itself shares it ("The mouse was
+   held" above). Off unless the host asks. `present_hooks.draws_pointer` goes with it.

@@ -218,13 +218,101 @@ static int registry_setup(void) {
 }
 
 /* ---- the picture: pcrecomp's presenter ----------------------------------- */
+static void picture_menu(void* m);
+static void picture_command(int id);
 present_hooks present_title = {
     .name = "Robin Hood: The Legend of Sherwood", .ini = "robin_recomp.ini", .section = "display",
     .shape_w = 4, .shape_h = 3,
     /* Painted and rendered art, not pixel by pixel: AMD's FSR draws its edges
      * smooth. F10 or F12 for the others. */
     .scale = PRESENT_FSR,
+    .menu = picture_menu, .command = picture_command,
+    .draws_pointer = 1,
 };
+
+/* ---- the picture's size ------------------------------------------------------
+ * The game knows 640x480, 800x600 and 1024x768 (its Options), but only its menu
+ * does: the size is two floats in the player's profile, and the missions lay
+ * themselves out for whatever is there. A wider one shows more of the map.
+ *
+ * `picture=1280x720` in robin_recomp.ini (F10, "Picture size"), from the next
+ * start, and the default; "game": the game's own choice. No wider than 1408 and no
+ * higher than 1040, the smallest map (the forest crossings, 1408x960, which the
+ * strip along the bottom does not cover for its lowest 80 rows): beyond a map's
+ * edge there is nothing to show. Zooming out shows twice as much and the game
+ * refuses it (0x004C7CF0) where the map is smaller than that: Nottingham, 2304
+ * wide, still zooms out at 1152 but not at 1280. --picture WxH takes any size, for tests. */
+#define PICTURE_MAX_W 1408
+#define PICTURE_MAX_H 1040
+static const struct { const char* key; const char* label; } g_pictures[] = {
+    { "1280x720", "Wide, 1280 x 720" },
+    { "1152x648", "Wide, 1152 x 648 (experimental)" },
+    { "1408x792", "Wide, 1408 x 792 (experimental)" },
+    { "", NULL },                                        /* a line between */
+    { "640x480", "Normal, 640 x 480" },
+    { "800x600", "Normal, 800 x 600" },
+    { "1024x768", "Normal, 1024 x 768" },
+    { "game", "Normal, as chosen in the game's Options" },
+};
+#define PICTURE_DEFAULT "1280x720"
+static int g_picture_w, g_picture_h;     /* 0: the game's own */
+
+static void picture_set(const char* v, int any) {
+    int w = 0, h = 0;
+    g_picture_w = g_picture_h = 0;
+    if (sscanf(v, "%dx%d", &w, &h) != 2) return;
+    if (w < 640 || h < 480 || (w & 7) || (!any && (w > PICTURE_MAX_W || h > PICTURE_MAX_H))) {
+        fprintf(stderr, "[picture] %s refused: 640x480 to %dx%d, the width a multiple of 8\n", v, PICTURE_MAX_W, PICTURE_MAX_H);
+        return;
+    }
+    g_picture_w = w, g_picture_h = h;
+}
+/* After the ini and the command line. The window's remembered place has the old
+ * picture's shape: another shape starts in a window of its own. */
+static void picture_start(void) {
+    char was[32], now[32] = "4:3";
+    if (g_picture_w) {
+        int a = g_picture_w, b = g_picture_h;
+        while (b) { int t = a % b; a = b, b = t; }       /* 1280x720 and 1408x792 are one shape, 16:9 */
+        _snprintf(now, sizeof now - 1, "%d:%d", g_picture_w / a, g_picture_h / a);
+        now[sizeof now - 1] = 0;
+        present_title.shape_w = g_picture_w, present_title.shape_h = g_picture_h;
+    }
+    present_ini_get("display", "shape", "4:3", was, sizeof was);
+    if (!g_headless && strcmp(was, now)) {
+        present_ini_set("display", "window", "");
+        present_ini_set("display", "shape", now);
+    }
+}
+static void picture_menu(void* m) {
+    char v[32];
+    HMENU sub = CreatePopupMenu();
+    present_ini_get("display", "picture", PICTURE_DEFAULT, v, sizeof v);
+    for (int i = 0; i < (int)(sizeof g_pictures / sizeof *g_pictures); i++)
+        if (!g_pictures[i].label) AppendMenuA(sub, MF_SEPARATOR, 0, NULL);
+        else AppendMenuA(sub, MF_STRING | (!strcmp(v, g_pictures[i].key) ? MF_CHECKED : 0), i + 1, g_pictures[i].label);
+    AppendMenuA((HMENU)m, MF_POPUP, (UINT_PTR)sub, "Picture size (from the next start)");
+}
+static void picture_command(int id) {
+    if (id >= 1 && id <= (int)(sizeof g_pictures / sizeof *g_pictures))
+        present_ini_set("display", "picture", g_pictures[id - 1].key);
+}
+
+/* 0x0055DBB0: the current player's profile (ecx: the profile manager, 0x006C0E48;
+ * the profile at +0x28). The game reads the picture's size only from what this
+ * returns (+0x54, +0x58), so it is put there: the first mode is right, and the
+ * game's own menu, which cannot show a wide size, does not undo it. With the
+ * setting off again a wide size left in a saved profile goes back to 1024x768. */
+void sub_0055DBB0(void) {
+    uint32_t p = MEM32(g_ecx + 0x28);
+    if (p && g_ecx == 0x006C0E48) {
+        float* size = (float*)(uintptr_t)(p + 0x54);
+        if (g_picture_w) size[0] = (float)g_picture_w, size[1] = (float)g_picture_h;
+        else if (size[0] != 640.0f && size[0] != 800.0f && size[0] != 1024.0f) size[0] = 1024.0f, size[1] = 768.0f;
+    }
+    g_eax = p;
+    g_esp += 4;
+}
 
 static uint32_t* g_frame;            /* the last picture, 0x00RRGGBB */
 static int g_frame_w, g_frame_h;
@@ -409,11 +497,70 @@ static int take_present(void* surface, int version, const void* src_rect) {
  * (F10) is open the game gets none of it. */
 static int input_blocked(void) { return present_menu_open; }
 
-/* A mission puts Windows' pointer in the middle of the window (0x0050F98E). Not
- * when another program is in front, and not in a hidden test. */
+/* The game took the mouse for itself (DISCL_EXCLUSIVE, 0x15 and 0x16 for the keyboard):
+ * in a window nothing else on the screen could be reached. Now Windows' pointer is
+ * free, and the game's own (0x006C1300, two floats, in the picture's pixels) follows it:
+ * each movement is made the way from one to the other, so that everything that adds the
+ * movements up (the pointer's thread, the missions' own copy) agrees. */
+static int g_test_point, g_test_px, g_test_py;       /* the control file's `point`: client pixels */
+static int pointer_at(POINT* p) {
+    if (g_test_point) { p->x = g_test_px, p->y = g_test_py; return 1; }
+    return !g_headless && g_game_hwnd && GetCursorPos(p) && ScreenToClient(g_game_hwnd, p);
+}
+static int input_follow(int axis, LONG* d) {
+    static int last[2];
+    POINT p;
+    int cw, ch, at[2], size[2] = { g_frame_w, g_frame_h };
+    if (!pointer_at(&p)) return 0;
+    present_client(&cw, &ch);
+    at[0] = p.x, at[1] = p.y;
+    if (!present_client_to_frame(g_game_hwnd, &at[0], &at[1])) return 0;    /* held to the picture */
+    /* The map scrolls while the pointer is on the picture's last pixel: just outside
+     * the window still counts as that, further away the player is somewhere else. */
+    if (p.x < -40 || p.y < -40 || p.x >= cw + 40 || p.y >= ch + 40)
+        for (int i = 0; i < 2; i++) at[i] = at[i] < 8 ? 8 : at[i] > size[i] - 9 ? size[i] - 9 : at[i];
+    /* its pointer stands still while it is switched off (0x006C12AC): then plain movements */
+    *d = at[axis] - (MEM8(0x006C12AC) ? (int)MEMF(0x006C1300 + 4 * axis) : last[axis]);
+    last[axis] = at[axis];
+    return 1;
+}
+/* A button pressed on the title bar, or on a window lying over the game's, is not the game's. */
+static int input_press(void) {
+    POINT p, s;
+    RECT r;
+    if (!pointer_at(&p) || !GetClientRect(g_game_hwnd, &r)) return 1;
+    if (!PtInRect(&r, p)) return 0;
+    return g_test_point || !GetCursorPos(&s) || WindowFromPoint(s) == g_game_hwnd;
+}
+/* Its input thread's events have names, "Mouse Event" and "Keyboard Event" (0x005F09E0), and
+ * an event with a name is one for all programs: two copies running took each other's input,
+ * and one stayed in the loading picture. Without a name each has its own. */
+static void shim_CreateEventA(void) {
+    g_eax = (uint32_t)(uintptr_t)CreateEventA((SECURITY_ATTRIBUTES*)(uintptr_t)ARG(0), (BOOL)ARG(1), (BOOL)ARG(2), NULL);
+    g_esp += 4 + 4 * 4;
+}
+/* It hides Windows' pointer by counting (0x0040968B), which hides it over the title bar
+ * too. The presenter does it over the picture only (draws_pointer). */
+static void shim_ShowCursor(void) {
+    static int count;
+    count += ARG(0) ? 1 : -1;
+    g_eax = (uint32_t)count;
+    g_esp += 4 + 1 * 4;
+}
+/* Back in front it restores its window (0x00409620), minimized or not: that would undo
+ * a maximized one at each Alt+Tab. */
+static void shim_ShowWindow(void) {
+    HWND w = (HWND)(uintptr_t)ARG(0);
+    g_eax = 1;
+    if (w != g_game_hwnd || ARG(1) != SW_RESTORE || IsIconic(w)) g_eax = (uint32_t)ShowWindow(w, (int)ARG(1));
+    g_esp += 4 + 2 * 4;
+}
+
+/* A mission puts Windows' pointer in the middle of the window at every step, 25 times a
+ * second (0x0050F98E): in 2002, with the mouse taken exclusively, that kept it out of the
+ * way. Now that the game's pointer follows it, both would stay there. */
 static void shim_SetCursorPos(void) {
     g_eax = 1;
-    if (!g_headless && GetForegroundWindow() == g_game_hwnd) g_eax = SetCursorPos((int)ARG(0), (int)ARG(1));
     g_esp += 4 + 2 * 4;
 }
 
@@ -565,6 +712,9 @@ static native32_shim_t g_shims[] = {
     { "PeekMessageA", shim_PeekMessageA },
     { "GetMessageA", shim_GetMessageA },
     { "SetCursorPos", shim_SetCursorPos },
+    { "ShowCursor", shim_ShowCursor },
+    { "CreateEventA", shim_CreateEventA },
+    { "ShowWindow", shim_ShowWindow },
 };
 
 /* ---- diagnostics ---------------------------------------------------------- */
@@ -808,6 +958,16 @@ static DWORD WINAPI control_thread(LPVOID unused) {
             } else if (!strncmp(line, "key ", 4)) {
                 x = (int)strtol(line + 4, NULL, 0);
                 native32_input_key(x, 1), Sleep(80), native32_input_key(x, 0);
+            } else if (!strncmp(line, "press", 5)) {             /* the left button, where the pointer is */
+                native32_input_button(0, 1), Sleep(100), native32_input_button(0, 0);
+            } else if (sscanf(line, "point %d %d", &x, &y) == 2) {   /* as if Windows' pointer were there */
+                g_test_px = x, g_test_py = y, g_test_point = 1;
+                native32_input_mouse(1, 1, 0);
+                Sleep(150);
+                int cw, ch;
+                present_client(&cw, &ch);
+                fprintf(stderr, "[point] %d,%d of %dx%d: the game's pointer at %d,%d of %dx%d\n", x, y, cw, ch,
+                        (int)MEMF(0x006C1300), (int)MEMF(0x006C1304), g_frame_w, g_frame_h);
             } else if (sscanf(line, "hold %i %d", &x, &y) == 2) native32_input_key(x, 1), Sleep(y), native32_input_key(x, 0);
             else if (!strncmp(line, "wait ", 5)) Sleep(strtoul(line + 5, NULL, 0));
             else if (!strncmp(line, "shot ", 5)) shot(line + 5);
@@ -928,8 +1088,37 @@ static DWORD WINAPI watchdog(LPVOID unused) {
     return 0;
 }
 
+/* The leaves along the bottom of a mission, in a picture wider than the game knew.
+ * Between the two corner pieces (320 pixels each) it draws one middle piece, which
+ * exists 160 pixels wide for 800x600 and 384 for 1024x768 (rebase.py has it take
+ * that one for anything wider); beyond that the rest stayed black. Drawn here again
+ * beside itself, the last one ending where the right corner begins: that corner is
+ * drawn before it and must not be covered. 0x0044FD20 is a bitmap button's draw
+ * method, always called through its table: ecx the widget, its renderer at +0x80,
+ * the resource's number at renderer + 0x38, the box from renderer + 8; the strip
+ * is at +0x2704 in the game object, whose width is the 16 bits at +4. */
+void sub_0044FD20(void);
+static void draw_button(void) {
+    uint32_t w = g_ecx;
+    float* box = (float*)(uintptr_t)(w + 0x80 + 8);      /* left, top, right, bottom */
+    sub_0044FD20();
+    if (MEM32(w + 0x80 + 0x38) != 0x33 || box[0] != 320.0f) return;
+    float left = box[0], right = box[2], wide = right - left, end = (float)MEM16(w - 0x2700) - 320.0f;
+    uint32_t eax = g_eax;
+    for (float x = right; wide > 0 && x < end; x += wide) {
+        box[0] = x + wide > end ? end - wide : x;
+        box[2] = box[0] + wide;
+        g_ecx = w;
+        g_esp -= 4;                                      /* the return address it pops */
+        MEM32(g_esp) = 0xDEAD0000u;
+        sub_0044FD20();
+    }
+    box[0] = left, box[2] = right;
+    g_eax = eax;
+}
+
 recomp_func_t recomp_lookup_manual(uint32_t va) {
-    (void)va;
+    if (va == 0x0044FD20) return draw_button;
     return NULL;
 }
 
@@ -969,7 +1158,7 @@ static void cmdline_add(const char* a) {
 static void usage(void) {
     printf("usage: robin [--run] [--game DIR] [--rebased DIR] [--watchdog S] [--shot S FILE.bmp]\n"
            "           [--profile S N] [--classic] [--fps N]\n"
-           "           [--control FILE] [--headless]\n"
+           "           [--control FILE] [--headless] [--picture WxH|game]\n"
            "           [--native] [--lift-range LO HI]...   (bisecting a lift bug)\n"
            "           [--native-trace] [--callbacks] [-- GAME ARGS...]\n"
            "Installed (game.recomp.img beside it) it runs the game at once; options it does\n"
@@ -988,6 +1177,11 @@ int main(int argc, char** argv) {
     { char* s = strrchr(g_host_dir, '\\'); if (s) *s = 0; }
     log_setup();
     present_load_settings();   /* the ini beside the program; the command line wins */
+    {
+        char v[32];
+        present_ini_get("display", "picture", PICTURE_DEFAULT, v, sizeof v);
+        picture_set(v, 0);
+    }
 
     /* Installed: the image beside the host, the host's folder is the game's. */
     char beside[MAX_PATH];
@@ -1003,6 +1197,7 @@ int main(int argc, char** argv) {
         if (passthrough) { if (nextra < 16) strcpy_s(extra[nextra++], MAX_PATH, argv[i]); continue; }
         int n = recomp_trace_arg(argc, argv, i);
         if (n) { i += n - 1; continue; }
+        if (!strcmp(argv[i], "--picture") && i + 1 < argc) { picture_set(argv[++i], 1); continue; }
         if (present_arg(argc, argv, &i)) continue;   /* --fullscreen, --windowed, --vsync 0|1, ... */
         if (!strcmp(argv[i], "--")) passthrough = 1;
         else if (!strcmp(argv[i], "--run")) g_run = 1;
@@ -1040,6 +1235,7 @@ int main(int argc, char** argv) {
         int code = starter();
         if (code >= 0) return code;
     }
+    picture_start();
     if (g_installed) {
         strcpy_s(g_game_dir, sizeof g_game_dir, g_host_dir);
         strcpy_s(g_image, sizeof g_image, beside);
@@ -1087,6 +1283,7 @@ static DWORD WINAPI game_thread(LPVOID unused) {
         native32_dd_windowed();   /* full-screen DirectDraw kept in the window */
     }
     native32_input_blocked(input_blocked);
+    native32_input_shared(input_follow, input_press);
     if (g_headless || g_control[0]) native32_input_synthetic(1);
     native32_set_command_line(g_guest_cmdline);
     AddVectoredExceptionHandler(0, crash);
