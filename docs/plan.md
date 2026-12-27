@@ -30,7 +30,7 @@ mission, any other mission, a long session.
 Next:
 
 1. The user plays it in a window: the list above.
-2. The Mac.
+2. The Mac: `docs/mac-port.md` has the steps, what is missing and what to copy from which project.
 
 ## Does it exist already?
 
@@ -47,7 +47,7 @@ found. A team ports it to Amiga-compatible Apollo hardware. GitHub was not searc
 - `Robin Hood.exe` (2010, uses `SDL.dll` 1.2 and the VC90 runtime) is GOG's launcher. The
   GOG task starts `Game.exe` itself, so neither it nor SDL is needed.
 - `Fmod.dll` 3.6 is packed with UPX. It is loaded natively on Windows; a Mac needs FMOD's
-  45 calls written, or the DLL unpacked and lifted.
+  45 calls written (`docs/mac-port.md`, step 4).
 - `ddraw.dll` + `dxcfg.exe`: GOG's DirectX wrapper. The host should load Windows' own, as
   for Jagged Alliance 2.
 
