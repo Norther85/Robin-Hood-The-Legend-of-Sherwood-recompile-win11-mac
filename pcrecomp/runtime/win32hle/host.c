@@ -14,6 +14,7 @@ static pe_image g_img;
 static int      g_booted;
 
 void recomp_host_init(void) {
+    win32hle_register(win32hle_eh);        /* first: its RaiseException and RtlUnwind, not kernel32_crt.c's */
     win32hle_register(win32hle_kernel32);
     win32hle_register(win32hle_kernel32_ext);
     win32hle_register(win32hle_kernel32_crt);
@@ -33,6 +34,8 @@ void recomp_host_init(void) {
     win32hle_register(win32hle_bink);
     win32hle_register(win32hle_smack);
     win32hle_register(win32hle_mss);
+    win32hle_register(win32hle_fmod);
+    win32hle_register(win32hle_avifil32);
     hle_dsound_register_com();
     hle_amstream_register_com();
 }

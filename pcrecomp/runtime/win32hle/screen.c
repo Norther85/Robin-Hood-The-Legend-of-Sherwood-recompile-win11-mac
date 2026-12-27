@@ -256,6 +256,51 @@ static void to_game(int x, int y, int *gx, int *gy) {
     if (*gx >= w) *gx = w - 1;
     if (*gy >= h) *gy = h - 1;
 }
+static SDL_Rect to_points(SDL_Rect r);
+int hle_screen_to_game(int x, int y, int *gx, int *gy) {
+    SDL_Point at = { x, y };
+    to_game(x, y, gx, gy);
+    if (!g_ren || g_dst.w <= 0 || g_dst.h <= 0) return 0;
+    SDL_Rect r = to_points(g_dst);
+    return SDL_PointInRect(&at, &r);
+}
+
+/* Where the desktop's pointer is, outside the window too, in its points. A test's
+ * stands in for it from the first hle_screen_point on: the real one is left alone. */
+static SDL_atomic_t g_point_on, g_point_x, g_point_y;
+int hle_screen_pointer(int *x, int *y) {
+    int wx, wy;
+    *x = *y = 0;
+    if (!g_win) return 0;
+    if (SDL_AtomicGet(&g_point_on)) { *x = SDL_AtomicGet(&g_point_x), *y = SDL_AtomicGet(&g_point_y); return 1; }
+    SDL_GetGlobalMouseState(x, y);
+    SDL_GetWindowPosition(g_win, &wx, &wy);
+    *x -= wx, *y -= wy;
+    return 1;
+}
+void hle_screen_point(int x, int y) {
+    int ww, wh;
+    if (!g_win) return;
+    SDL_AtomicSet(&g_point_x, x), SDL_AtomicSet(&g_point_y, y), SDL_AtomicSet(&g_point_on, 1);
+    SDL_GetWindowSize(g_win, &ww, &wh);
+    if (x < 0 || y < 0 || x >= ww || y >= wh) return;    /* the window hears of it only while it is over it */
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_MOUSEMOTION, e.motion.windowID = SDL_GetWindowID(g_win), e.motion.x = x, e.motion.y = y;
+    SDL_PushEvent(&e);
+}
+void hle_screen_tap(int down) {
+    SDL_Event e;
+    int x = SDL_AtomicGet(&g_point_x), y = SDL_AtomicGet(&g_point_y), ww, wh;
+    if (!g_win) return;
+    SDL_GetWindowSize(g_win, &ww, &wh);
+    if (x < 0 || y < 0 || x >= ww || y >= wh) return;
+    SDL_zero(e);
+    e.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP, e.button.windowID = SDL_GetWindowID(g_win);
+    e.button.button = SDL_BUTTON_LEFT, e.button.state = down ? SDL_PRESSED : SDL_RELEASED, e.button.clicks = 1;
+    e.button.x = x, e.button.y = y;
+    SDL_PushEvent(&e);
+}
 
 #ifdef __EMSCRIPTEN__
 static void web_present(const uint16_t *fb, int w, int h, int dx, int dy, int dw, int dh, int mode, int cw, int ch) {
@@ -877,6 +922,7 @@ static SDL_Rect to_points(SDL_Rect r) {
 #endif
 static int g_confine = 1, g_regrab_up;
 void hle_screen_confine(int on) { g_confine = on != 0; }
+int hle_screen_confines(void) { return g_confine; }
 void hle_screen_let_go(void) {
     if (!g_released) fprintf(stderr, "[screen] mouse let go (" RELEASE_KEYS "); click the window to hold it again\n");
     g_released = 1;
@@ -998,8 +1044,14 @@ void hle_screen_pump(void) {
             }
             if (g_regrab_up && e.type == SDL_MOUSEBUTTONUP) { g_regrab_up = 0; break; }
             int gx, gy, down = e.type == SDL_MOUSEBUTTONDOWN;
+            static uint32_t beside;                      /* the buttons pressed beside the picture */
+            uint32_t bit = 1u << (e.button.button & 31);
+            if (!down && beside & bit) { beside &= ~bit; break; }
             if (g_rel) hle_input_position(&gx, &gy);       /* where the movement has put the cursor */
-            else to_game(e.button.x, e.button.y, &gx, &gy);
+            else if (!hle_screen_to_game(e.button.x, e.button.y, &gx, &gy) && down && !g_confine && g_ren && g_dst.w > 0) {
+                beside |= bit;                           /* the mouse is free to be there, and it means nothing to the game */
+                break;
+            }
             uint32_t m = e.button.button == SDL_BUTTON_RIGHT ? (down ? WM_RBUTTONDOWN : WM_RBUTTONUP)
                        : e.button.button == SDL_BUTTON_MIDDLE ? (down ? WM_MBUTTONDOWN : WM_MBUTTONUP)
                        : (down ? WM_LBUTTONDOWN : WM_LBUTTONUP);
@@ -1069,6 +1121,10 @@ int hle_screen_open(const char *title, int fullscreen, int headless) {
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
                              | (hle_screen_gl == 2 ? SDL_WINDOW_VULKAN : hle_screen_gl ? SDL_WINDOW_OPENGL : 0));
     if (!g_win) { fprintf(stderr, "[screen] window: %s\n", SDL_GetError()); return -1; }
+    if (fullscreen) {                                    /* made full screen, SDL takes the screen's size for the window's too: F11 then left a window as big as the desktop */
+        SDL_SetWindowSize(g_win, 1280, 960);
+        SDL_SetWindowPosition(g_win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    }
     if (hle_screen_gl) {                                 /* the host's GL layer draws; no SDL renderer */
         SDL_ShowCursor(SDL_DISABLE);
         hle_cursor_hook = warp;

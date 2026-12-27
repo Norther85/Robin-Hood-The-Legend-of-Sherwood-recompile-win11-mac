@@ -289,8 +289,25 @@ int hle_host_path_for_write(const char *guest, char *out, size_t n, int keep) {
 
 static int host_path_plain(const char *guest, char *out, size_t n);
 
-int hle_host_path(const char *guest, char *out, size_t n) {
+/* A port may have another file read in place of one of the game's: a second
+ * language's own of the files both share a place for. */
+int (*hle_path_hook)(const char *host, char *guest, size_t n);
+
+static int host_path_game(const char *guest, char *out, size_t n) {
     int exists = host_path_plain(guest, out, n);
+    char abs[1024], full[1024], name[1024], other[1024];
+    if (!hle_path_hook || !guest) return exists;
+    absolute(out, abs, sizeof abs);
+    int how = normalize_absolute(abs, full, sizeof full) ? hle_path_hook(full, name, sizeof name) : 0;
+    if (!how) return exists;
+    int there = host_path_plain(name, other, sizeof other);
+    if (how == 1 && !there) return exists;
+    snprintf(out, n, "%s", other);
+    return there;
+}
+
+int hle_host_path(const char *guest, char *out, size_t n) {
+    int exists = host_path_game(guest, out, n);
     char ov[1024];
     struct stat st;
     /* A file, or a directory the game does not have (one a save made): a
@@ -306,7 +323,7 @@ int hle_host_path(const char *guest, char *out, size_t n) {
 }
 
 /* The game's own path for guest, ignoring any overlay. */
-int hle_host_path_base(const char *guest, char *out, size_t n) { return host_path_plain(guest, out, n); }
+int hle_host_path_base(const char *guest, char *out, size_t n) { return host_path_game(guest, out, n); }
 
 static int host_path_plain(const char *guest, char *out, size_t n) {
     out[0] = 0;

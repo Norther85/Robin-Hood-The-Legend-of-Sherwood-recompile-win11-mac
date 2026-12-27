@@ -45,6 +45,10 @@ static void k_GetError(void) {                           /* a copy in guest memo
     if (copied_from != g_error) va = hle_guest_strdup(g_error), copied_from = g_error;
     RET(va, 0);
 }
+/* "Not yet" (BinkWait) gives the machine up for a millisecond first. A game asks in a
+ * loop; Robin Hood without any pause of its own: a whole core for nothing, and its
+ * input thread hardly got a turn, so that Esc did not end the movie. */
+static void not_yet(void) { hle_block_begin(); hle_sleep_us(1000); hle_block_end(); }
 static void k_SetSoundSystem(void) { RET(1, 2); }        /* (open, param): DirectSound, which is ours */
 static void k_OpenDirectSound(void) { RET(0, 1); }
 /* BinkDDSurfaceType(surface): the BINKSURFACE type of a DirectDraw surface */
@@ -175,8 +179,9 @@ static void k_NextFrame(void) {
 static void k_Wait(void) {                               /* nonzero while the next frame is not there yet */
     bink_t *b = (bink_t *)APTR(0);
     if (!b || !b->st) RET(0, 1);
-    if (b->paused || b->wrapped) RET(1, 1);
-    RET(b->st->frame == b->shown && !b->st->ended ? 1u : 0u, 1);
+    if (b->paused || b->wrapped) { not_yet(); RET(1, 1); }
+    if (b->st->frame == b->shown && !b->st->ended) { not_yet(); RET(1, 1); }
+    RET(0, 1);
 }
 static void k_Pause(void) {                              /* (bink, pause) -> the state */
     bink_t *b = (bink_t *)APTR(0);
@@ -283,9 +288,10 @@ static void k_NextFrame(void) { bink_t *b = (bink_t *)APTR(0); if (b && b->Frame
 static void k_Wait(void) {                               /* nonzero while the next frame is not due */
     bink_t *b = (bink_t *)APTR(0);
     if (!b) RET(0, 1);
-    if (b->paused) RET(1, 1);
+    if (b->paused) { not_yet(); RET(1, 1); }
     uint64_t due = (uint64_t)(b->FrameNum - 1) * 1000u * b->FrameRateDiv / b->FrameRate;
-    RET(hle_ticks_ms() - b->start_ms < due ? 1u : 0u, 1);
+    if (hle_ticks_ms() - b->start_ms < due) { not_yet(); RET(1, 1); }
+    RET(0, 1);
 }
 static void k_Pause(void) {                              /* (bink, pause) -> the state */
     bink_t *b = (bink_t *)APTR(0);
@@ -504,9 +510,10 @@ static void k_NextFrame(void) {
 /* BinkWait: nonzero while it is not yet time for the next frame. */
 static void k_Wait(void) {
     bink_t *b = (bink_t *)APTR(0);
-    if (b->paused) RET(1, 1);
+    if (b->paused) { not_yet(); RET(1, 1); }
     uint64_t due = (uint64_t)(b->FrameNum - 1) * 1000u * b->FrameRateDiv / b->FrameRate;
-    RET(hle_ticks_ms() - b->start_ms < due ? 1u : 0u, 1);
+    if (hle_ticks_ms() - b->start_ms < due) { not_yet(); RET(1, 1); }
+    RET(0, 1);
 }
 static void k_Pause(void) {                              /* (bink, pause) -> the state */
     bink_t *b = (bink_t *)APTR(0);

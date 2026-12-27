@@ -71,6 +71,12 @@ static inline uint32_t hle_a32(int i) {
 #define RET(eax, argc)   do { g_eax = (uint32_t)(eax); g_esp += 4u + 4u * (uint32_t)(argc); return; } while (0)
 #define RETV(argc)       RET(0, argc)                       /* void-returning (eax undefined) */
 #define RETP(ptr, argc)  RET(hle_va(ptr), argc)
+/* A float answer goes on the guest's x87 stack: RETF(3.6f, 0). */
+#ifdef RECOMP_X87_RING
+#define RETF(v, argc)    do { fp_push_ring((v), 0); RETV(argc); } while (0)
+#else
+#define RETF(v, argc)    do { fp_push_impl(g_st, &g_fp_top, (v)); RETV(argc); } while (0)
+#endif
 
 /* ---- guest memory (guest_mem.c) ----
  * Pages: a reservation at va (0: anywhere), zero-filled, 0 on failure. */
@@ -78,6 +84,7 @@ void     hle_mem_init(void);                            /* map the guest block; 
 uint32_t hle_vm_reserve(uint32_t va, uint32_t size);
 void     hle_vm_release(uint32_t va, uint32_t size);
 void     hle_vm_zero(uint32_t va, uint32_t size);       /* decommit: reads as zero again */
+int      hle_vm_mapped(uint32_t va, uint32_t n);        /* [va, va+n) is reserved guest memory */
 /* The heap every Heap/Local/Global block comes from: a 16-byte header before
  * each block holds its size. */
 void    *hle_heap_alloc(uint32_t n, int zero);
@@ -289,6 +296,10 @@ void hle_set_overlay(const char *base, const char *overlay);
 int  hle_overlay_of(const char *host, char *out, size_t n);       /* -1: not under base; else whether it exists there */
 int  hle_host_path_for_write(const char *guest, char *out, size_t n, int keep);
 int  hle_host_path_base(const char *guest, char *out, size_t n);  /* ignoring the overlay */
+/* A port's: host is the file asked for, absolute; it writes the guest path of the
+ * one to take in its place. 0: none, 1: that one if it is there, 2: that one, there
+ * or not. For files and for the directories FindFirstFileA lists. */
+extern int (*hle_path_hook)(const char *host, char *guest, size_t n);
 void hle_guest_path(const char *host, char *out, size_t n);
 void hle_path_changed(void);          /* a file was made, removed or renamed: the kept directory listings go */
 
@@ -304,6 +315,7 @@ int   hle_thread_priority(void);                   /* what the guest set this th
 uint32_t hle_thread_id_new(void);                  /* an id for a thread about to start (CreateThread's) */
 void     hle_thread_id_adopt(uint32_t tid);        /* that thread, first thing: this is its id */
 int      hle_thread_suspended(void);               /* SuspendThread was called on this thread */
+int      hle_thread_terminated(void);              /* TerminateThread was: it ends where it next takes the machine */
 uint32_t hle_ticks_ms(void);                       /* GetTickCount */
 void hle_sleep_us(uint64_t us);                    /* sleep, and wake on time (macOS: no timer coalescing) */
 void hle_pace_vblank(void);                         /* HLE_PACETRACE: a wait for the vertical blank */
@@ -356,12 +368,19 @@ extern const win32hle_shim win32hle_winmm[];
 extern const win32hle_shim win32hle_lz32[];          /* LZOpenFileA & co: SZDD expanded in memory (lz32.c) */
 extern const win32hle_shim win32hle_wsock32[];        /* by name and by ordinal */
 extern void (*hle_ws_broadcast_hook)(int fd, const void *buf, uint32_t len, unsigned port);   /* after a guest's broadcast sendto */
+extern void (*hle_ws_connect_hook)(uint32_t ip, unsigned port);   /* after a guest's connect that worked or is under way: ip in network order */
 void hle_ws_poll(void);                                /* the pump: WSAAsyncSelect notifications */
 extern const win32hle_shim win32hle_ole32[];          /* OLE32 + OLEAUT32 */
 extern const win32hle_shim win32hle_storage[];        /* structured storage: compound files */
 extern const win32hle_shim win32hle_dsound[];         /* DirectSound on SDL audio (dsound.c) */
 extern const win32hle_shim win32hle_ddraw[];          /* DirectDraw in software (ddraw.c) */
 extern const win32hle_shim win32hle_dinput[];         /* DirectInput: the system mouse and keyboard (dinput.c) */
+/* A game whose own pointer is to follow the window's: asked for each movement a
+ * DirectInput mouse is about to report (axis 0 across, 1 down), it says how far
+ * the game's pointer has to go, or returns 0 to leave the movement as it is. Set
+ * before the game makes its devices; they are never exclusive then, so the mouse
+ * is not held for its movement alone. */
+extern int (*hle_dinput_follow_hook)(int axis, int *move);
 /* The primary surface, for a presenter: 0 until there is one. seq changes
  * when its pixels or palette may have. */
 int  hle_dd_frame(const uint8_t **px, int *w, int *h, int *pitch, int *bpp, const uint32_t **palette, unsigned *seq);
@@ -388,6 +407,15 @@ int  hle_audio_stream_queued(int id);                 /* frames pushed and not y
 void hle_audio_stream_gain(int id, float gain);
 void hle_audio_stream_close(int id);
 int  hle_file_fd(uint32_t handle);                    /* a file HANDLE's descriptor, or -1 */
+extern const win32hle_shim win32hle_eh[];             /* the guest's C++ and SEH exceptions (eh_hle.c) */
+/* An exception the host found (an access violation in guest memory) offered
+ * to the guest's __try frames as if the instruction at `at` raised it: 1 if a
+ * handler asked to continue; one that takes it does not return. */
+int  hle_seh_raise(uint32_t code, uint32_t at, uint32_t n, const uint32_t *info);
+extern void (*hle_unhandled_hook)(uint32_t code, uint32_t n, const uint32_t *info);   /* no guest frame took it */
+extern const win32hle_shim win32hle_avifil32[];       /* AVIFIL32: no movie can be written (avifil32.c) */
+extern const win32hle_shim win32hle_fmod[];           /* FMOD 3: samples, streams, channels (fmod.c) */
+extern float hle_fmod_version;                        /* what FSOUND_GetVersion answers (3.6): the one the game was built with */
 extern const win32hle_shim win32hle_mss[];            /* Miles: file helpers, an MP3 ASI codec on ffmpeg (mss.c) */
 extern const win32hle_shim win32hle_bink[];           /* binkw32 on ffmpeg (bink.c; stubs without HLE_WITH_FFMPEG) */
 extern const win32hle_shim win32hle_smack[];          /* smackw32 on ffmpeg (smack.c; no movie opens without it) */
@@ -422,7 +450,12 @@ uint32_t hle_screen_vivid_pixel(uint32_t xrgb);
 extern void (*hle_screen_settings_hook)(const char *scale, int bars, int fullscreen);   /* F11/F12 changed them */
 void hle_screen_fullscreen(int on);        /* as F11 does, the settings hook told */
 void hle_screen_confine(int on);           /* hold the mouse in the picture while focused (default on) */
+int  hle_screen_confines(void);
 void hle_screen_let_go(void);              /* let go of it until a click in the window, as Ctrl+Cmd does */
+int  hle_screen_to_game(int x, int y, int *gx, int *gy);   /* a point of the window in the game's pixels, held to the picture; 0: it was outside */
+int  hle_screen_pointer(int *x, int *y);   /* the desktop's pointer, from the window's corner in its points, wherever it is; 0: no window */
+void hle_screen_point(int x, int y);       /* a test's: from now on as if the pointer were there */
+void hle_screen_tap(int down);             /* a test's: the left button, where hle_screen_point has put it */
 void hle_screen_shown(const char *file);    /* the next picture as the window shows it, scaled and all, to a .bmp (a test's) */
 const char *hle_screen_settings(int *bars, int *fullscreen);   /* the scaling now; bars and fullscreen if asked */
 /* A popup menu over the picture, the kind the Windows presenter opens on F10:

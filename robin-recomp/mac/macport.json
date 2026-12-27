@@ -1,0 +1,43 @@
+{
+  "game": "game",
+  "cd": null,
+  "smoke": {
+    "seconds": 70,
+    "shots": [
+      6,
+      25,
+      39,
+      52,
+      68
+    ],
+    "input": [
+      "--key",
+      "16",
+      "esc",
+      "--key",
+      "19",
+      "esc",
+      "--key",
+      "22",
+      "esc",
+      "--click",
+      "27",
+      "875",
+      "331",
+      "--key",
+      "41",
+      "esc",
+      "--key",
+      "44",
+      "esc",
+      "--key",
+      "47",
+      "esc",
+      "--click",
+      "55",
+      "560",
+      "480"
+    ],
+    "why": "6 s: a logo. Esc ends the intro film (from 10 s on, or a few seconds later on a new program's first start) and takes the name page's own suggestion, Robin. 25 s: the menu; the click is Play!. 39 s: the first mission's letter. Esc closes the three letters. 52 s: the mission; the last click sends Robin a few steps down. 68 s: he is there."
+  }
+}

@@ -515,7 +515,7 @@ def cmd_smoke(a):
     else:
         ended = f'the game stopped by itself after {took:.0f} s, exit code {code}'
     rep(f'- run: {ended}')
-    fatal = re.findall(r'^\[win32hle\] FATAL: (.+)$', text, re.M)
+    fatal = re.findall(r'^\[(?:win32hle|game)\] FATAL:? (.+)$', text, re.M)
     for f in fatal:
         rep(f'- FATAL: {f}')
     crash = re.search(r'^=== .*?(?=^\s*\(written to|\Z)', text, re.M | re.S)
@@ -670,6 +670,40 @@ def clone(src, dst):
         shutil.copy2(src, dst)
 
 
+def put_game(game, dst, put, skip, add):
+    """The game's folder at dst, without the paths in `skip` and with the SRC=DST in `add`."""
+    skip = {s.replace('\\', '/').strip('/').lower() for s in skip}
+
+    def tree(src, to, rel):
+        if not any(s.startswith(rel) for s in skip) and (rel or not add):
+            put(src, to)
+            return
+        os.makedirs(to)
+        for f in sorted(os.listdir(src)):
+            r, s = rel + f.lower(), os.path.join(src, f)
+            if r in skip:
+                continue
+            if os.path.isdir(s):
+                tree(s, os.path.join(to, f), r + '/')
+            else:
+                put(s, os.path.join(to, f))
+    tree(game, dst, '')
+    for a in add:
+        src, sep, name = a.rpartition('=')
+        to = os.path.join(dst, name)
+        if not sep or not name or not os.path.exists(src):
+            die(f'--add {a}: SRC=DST, SRC a file or folder that is there, DST a path in the game\'s folder')
+        up = os.path.dirname(to)
+        while not os.path.lexists(up):
+            up = os.path.dirname(up)
+        if not (os.path.realpath(up) + os.sep).startswith(os.path.realpath(dst) + os.sep):
+            die(f'--add {a}: that is inside a folder --link only links to')
+        if os.path.lexists(to):
+            die(f'--add {a}: the game has a {name} already')
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        put(src, to)
+
+
 def min_macos(binary):
     r = subprocess.run(['otool', '-l', binary], capture_output=True, text=True)
     m = re.search(r'LC_BUILD_VERSION.*?minos ([0-9.]+)', r.stdout, re.S)
@@ -698,9 +732,12 @@ def cmd_app(a):
     if rc and not a.link and rg.startswith(rc + os.sep):
         os.symlink(os.path.join('disc', os.path.relpath(rg, rc)), os.path.join(res, 'game'))  # the CD's own folder
     else:
-        put(game, os.path.join(res, 'game'))
+        put_game(game, os.path.join(res, 'game'), put, a.skip, a.add)
     put(os.path.join(proj, 'work', 'rebased'), os.path.join(res, 'rebased'))
-    icon = make_icns(os.path.join(game, g['exe']), os.path.join(res, g['target'] + '.icns'),
+    own_exe = os.path.join(res, 'game', g['exe'])        # the app's own: the folder's may be a PC's recompiled one
+    if not os.path.exists(own_exe):
+        own_exe = os.path.join(res, 'rebased', g['exe'])
+    icon = make_icns(own_exe, os.path.join(res, g['target'] + '.icns'),
                      os.path.join(proj, BUILD, 'icon'))
     info = {
         'CFBundleName': name, 'CFBundleDisplayName': name, 'CFBundleExecutable': g['target'],
@@ -713,7 +750,7 @@ def cmd_app(a):
     }
     if icon:
         info['CFBundleIconFile'] = g['target'] + '.icns'
-    with open(os.path.join(game, g['exe']), 'rb') as f:
+    with open(own_exe, 'rb') as f:
         if re.search(rb'(?i)ws(ock|2_)32\.dll', f.read()):
             # a game with network play: since macOS 15 an app opened from the Finder
             # asks before it reaches the local network, and shows this as the reason
@@ -799,6 +836,10 @@ def main(argv):
     p.add_argument('--name', help="the .app's name (default: the title)")
     p.add_argument('--out', help='where to put it (default: build-mac)')
     p.add_argument('--link', action='store_true', help="link the game's files instead of cloning them in")
+    p.add_argument('--skip', action='append', default=[], metavar='PATH',
+                   help="leave this file or folder of the game's folder out (more than once: more of them)")
+    p.add_argument('--add', action='append', default=[], metavar='SRC=DST',
+                   help="put SRC into the app's copy of the game too, as DST (more than once: more of them)")
     p = sub.add_parser('all', help='census, build, smoke, app')
     common(p, timed=True)
     p.add_argument('--debug', action='store_true')
@@ -806,6 +847,7 @@ def main(argv):
     p.add_argument('--name')
     p.add_argument('--out')
     p.add_argument('--link', action='store_true')
+    p.set_defaults(skip=[], add=[])
     p.add_argument('--anyway', action='store_true', help='make the .app even if the smoke test fails')
     a = ap.parse_args(argv)
     return {'doctor': cmd_doctor, 'init': cmd_init, 'build': cmd_build, 'smoke': cmd_smoke,

@@ -111,6 +111,12 @@ the top bar, under Picture (`menubar.m`); Ctrl+Cmd+F is full screen, as in any M
 program. They are kept for the next start in `<id>.window`. Ctrl+Cmd lets go of the mouse.
 In full screen the top bar stays away, since a game scrolls at the screen's edge.
 
+A port adds lines of its own below them, in both menus: `.menu` and `.menu_n` in `mac/port.c`
+(at most eight, `hle_menu_item_t`, a submenu with ids from `APPHOST_MENU`), and `.menu_chosen`,
+called with the id. `apphost_set` keeps what was chosen in the same `<id>.window`,
+`apphost_setting` reads it at the next start, and `apphost_note` says it in the window's title for
+a moment. Commandos has its wide picture there (`commandos-recomp/src/runtime/mac.c`).
+
 ## The program's options
 
 | Option | |
@@ -123,11 +129,12 @@ In full screen the top bar stays away, since a game scrolls at the screen's edge
 | `--strict` | stop at the bind if anything is not answered (by default a stub names itself when called) |
 | `--watchdog S` | after S seconds, say where the game is and stop (exit code 4) |
 | `--shot S FILE`, `--key S KEY`, `--click S X Y`, `--quit S` | the test script, at S seconds |
-| `--control FILE` | the same while it runs: a line added to FILE is done at once (`click X Y`, `rclick X Y`, `move X Y`, `key KEY`, `type TEXT`, `shot FILE`, `quit`). `key` goes straight to the game; `press KEYS` is a key as the window gets it (`F12`, `Cmd+,`), and `bar MENU/ITEM` a click in the top bar (`bar Picture/Scaling/CRT`): the window has to be in front for `press`. `shown FILE` saves the window as it is, scaled, where `shot` saves the game's own frame |
+| `--control FILE` | the same while it runs: a line added to FILE is done at once (`click X Y`, `rclick X Y`, `move X Y`, `drag X Y X Y ...`, `key KEY`, `down KEY`, `up KEY`, `type TEXT`, `shot FILE`, `quit`). `drag` holds the left button along the way (`hold X Y` and `drop X Y` are its two ends). `key` goes straight to the game; `press KEYS` is a key as the window gets it (`F12`, `Cmd+,`), and `bar MENU/ITEM` a click in the top bar (`bar Picture/Scaling/CRT`): the window has to be in front for `press`. `shown FILE` saves the window as it is, scaled, where `shot` saves the game's own frame. `point X Y` is as if the desktop's pointer were there, in the window's points and also outside it, and `tap` its left button: the real mouse stays free |
 | `--trace` | every import call |
 
 Variables: `HLE_FILETRACE=1` logs file opens (`2` also logs reads and seeks),
-`HLE_MSSTRACE=1` logs Miles, `HLE_MOVIETRACE=1` logs ActiveMovie,
+`HLE_MSSTRACE=1` logs Miles, `HLE_FMODTRACE=1` logs FMOD, `HLE_MOVIETRACE=1` logs ActiveMovie,
+`HLE_PRESENTTRACE=1` logs the pictures shown a second,
 `HLE_MSGTRACE=1` logs the messages a window procedure gets, and
 `HLE_PACETRACE=1` logs how a game holds its frames back (below).
 
@@ -190,6 +197,9 @@ not stored twice.
 Started from a `.app`, the program takes these as its defaults. Its writes and
 its log go to `~/Library/Application Support/<name>`. On an APFS volume the game's
 files are cloned in, so they take no extra space; `--link` links them instead.
+`--skip PATH` leaves a file or folder of the game's out, and `--add SRC=DST` puts one in
+from elsewhere, both as often as needed: Robin Hood's second language comes in that way, and
+its `Game.exe` where the folder holds the PC's build.
 The bundle is signed ad hoc. It uses Homebrew's SDL2 and ffmpeg in `/opt/homebrew`,
 so it runs on Macs that have them. It holds your copy of the game's files: it's
 for you, not for sharing.
@@ -231,6 +241,6 @@ makes as Windows does (the same button again within 500 ms and 4 by 4 pixels).
 
 ## Still to do in win32hle
 
-Miles' MIDI/XMIDI sequences and 3D providers, Smacker, DirectPlay, Direct3D
-before 6, DirectDraw 7, DirectMusic, OpenGL, Glide. Run the census on a game
+Miles' MIDI/XMIDI sequences and 3D providers, DirectPlay, Direct3D
+before 6, DirectMusic, OpenGL, Glide, FMOD's music modules and 3D sound. Run the census on a game
 first: it lists which of these that game needs.

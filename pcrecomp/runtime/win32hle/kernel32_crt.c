@@ -32,7 +32,7 @@
 /* A thread's handle object: how many ResumeThreads it still waits for
  * (CREATE_SUSPENDED), and once it has ended, its exit code, so a wait on the
  * handle returns. Never freed: CloseHandle can come while it still runs. */
-struct thread_arg { uint32_t start, param, tid; volatile int suspend, done; uint32_t code; int prio; };
+struct thread_arg { uint32_t start, param, tid; volatile int suspend, done, terminated; uint32_t code; int prio; };
 static __thread struct thread_arg *t_self;
 static int g_main_prio;                              /* of a thread CreateThread did not make */
 /* Lifted code spends more of the host's stack than the original did of its
@@ -41,7 +41,8 @@ static int g_main_prio;                              /* of a thread CreateThread
 static void *thread_trampoline(void *p) {
     struct thread_arg *a = (struct thread_arg *)p;
     hle_thread_id_adopt(a->tid);                     /* the id CreateThread gave out (PostThreadMessageA) */
-    while (a->suspend > 0) usleep(1000);
+    while (a->suspend > 0 && !a->terminated) usleep(1000);
+    if (a->terminated) return NULL;
     t_self = a;
     uint32_t args[1] = { a->param };
     a->code = hle_call_guest(a->start, 1, args);
@@ -90,6 +91,18 @@ static void k_ExitThread(void) {
     hle_block_begin();
     pthread_exit(NULL);
 }
+/* TerminateThread: the thread counts as ended at once, and goes where it next
+ * takes the machine back, like one that is suspended, without running another
+ * instruction of the guest's. What it held of the guest's stays held, as on
+ * Windows. */
+static void k_TerminateThread(void) {          /* (h, code) */
+    struct thread_arg *a = (struct thread_arg *)hle_handle_obj(A32(0), HLE_H_THREAD);
+    if (!a) RET(0, 2);
+    if (!a->done) a->code = A32(1), a->terminated = 1, a->done = 1;
+    if (a == t_self) hle_block_begin(), hle_block_end();
+    RET(1, 2);
+}
+int hle_thread_terminated(void) { return t_self && t_self->terminated; }
 static void k_GetExitCodeThread(void) {        /* (h, &code) */
     struct thread_arg *a = (struct thread_arg *)hle_handle_obj(A32(0), HLE_H_THREAD);
     if (A32(1)) MEM32(A32(1)) = a && a->done ? a->code : 259u;   /* STILL_ACTIVE */
@@ -110,6 +123,16 @@ int hle_thread_priority(void) { return *prio_of(0xFFFFFFFEu); }
 static void k_SetThreadPriority(void) { int *p = prio_of(A32(0)); if (p) *p = (int32_t)A32(1); RET(1, 2); }
 static void k_GetThreadPriority(void) { int *p = prio_of(A32(0)); RET(p ? *p : 0, 1); }
 static void k_GetCurrentThread(void)  { RET(0xFFFFFFFEu, 0); }
+
+/* ReadProcessMemory of the one process there is: a careful read, that fails
+ * where nothing is mapped. */
+static void k_ReadProcessMemory(void) {        /* (process, address, buffer, bytes, &read) */
+    uint32_t from = A32(1), to = A32(2), n = A32(3), ok = hle_vm_mapped(from, n) && hle_vm_mapped(to, n);
+    if (ok) memmove(hle_ptr(to), hle_ptr(from), n);
+    if (A32(4)) MEM32(A32(4)) = ok ? n : 0;
+    if (!ok) hle_set_last_error(299u);         /* ERROR_PARTIAL_COPY */
+    RET(ok, 5);
+}
 
 /* --- standard handles --- */
 static void k_GetStdHandle(void) {                 /* (nStdHandle) -10..-12 */
@@ -600,6 +623,8 @@ const win32hle_shim win32hle_kernel32_crt[] = {
     { "CreateThread",                 k_CreateThread },
     { "ResumeThread",                 k_ResumeThread },
     { "SuspendThread",                k_SuspendThread },
+    { "TerminateThread",              k_TerminateThread },
+    { "ReadProcessMemory",            k_ReadProcessMemory },
     { "ExitThread",                   k_ExitThread },
     { "GetExitCodeThread",            k_GetExitCodeThread },
     { "SetThreadPriority",            k_SetThreadPriority },

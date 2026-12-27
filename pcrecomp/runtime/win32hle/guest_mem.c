@@ -500,3 +500,19 @@ uint32_t hle_guest_str_or_atom(const char *s) {
 #endif
     return hle_va(s);
 }
+
+#ifdef HLE_FLAT
+int hle_vm_mapped(uint32_t va, uint32_t n) { (void)n; return va >= 0x10000u; }
+#else
+/* [va, va+n) lies in reserved memory (what IsBadReadPtr would let through,
+ * protections aside). */
+int hle_vm_mapped(uint32_t va, uint32_t n) {
+    uint64_t lo = va, hi = (uint64_t)va + (n ? n : 1);
+    int ok = 0;
+    pthread_mutex_lock(&g_mem_lock);
+    for (int i = 0; i < g_nrng && !ok; i++)
+        if (lo >= g_rng[i].lo && hi <= g_rng[i].hi) ok = 1;
+    pthread_mutex_unlock(&g_mem_lock);
+    return ok;
+}
+#endif

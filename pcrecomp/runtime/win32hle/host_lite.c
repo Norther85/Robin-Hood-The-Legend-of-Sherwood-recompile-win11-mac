@@ -231,10 +231,15 @@ void hle_block_end(void) {
     if (!g_ms.depth) return;
     hand_wait(g_block_gen);
     mach_take();
+    if (hle_thread_terminated()) {            /* TerminateThread: and this is where it ends */
+        pthread_mutex_unlock(&g_mach);
+        pthread_exit(NULL);
+    }
     while (hle_thread_suspended()) {          /* SuspendThread: this is where the thread stops */
         pthread_mutex_unlock(&g_mach);
         usleep(1000);
         mach_take();
+        if (hle_thread_terminated()) { pthread_mutex_unlock(&g_mach); pthread_exit(NULL); }
     }
     regs_load(&g_ms.r);
 }

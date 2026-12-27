@@ -1,5 +1,5 @@
 /*
- * dinput.c - DirectInput (3 and 5): the system mouse and keyboard.
+ * dinput.c - DirectInput (3, 5 and 7): the system mouse and keyboard.
  *
  * Both devices read the input state the window manager keeps (user32.c:
  * the cursor, and the key and button bytes GetAsyncKeyState answers from),
@@ -15,6 +15,10 @@
  * keyboard reports DIK scan codes. Both answer GetDeviceState (immediate)
  * and GetDeviceData (buffered: each change as an event, recorded as input
  * arrives, with the device's notification event set then).
+ *
+ * A host can have the game's own pointer follow the window's instead
+ * (hle_dinput_follow_hook): the movements a buffered read reports are then the
+ * way from the one to the other, and no mouse is exclusive.
  *
  * HLE_DITRACE=1 prints the calls that set a device up.
  */
@@ -54,6 +58,7 @@ typedef struct {
 } dev_t_;
 
 static uint32_t g_vt_di, g_vt_dev, g_seq;
+int (*hle_dinput_follow_hook)(int axis, int *move);
 /* The devices made, so input arriving can reach them. */
 #define MAX_DEV 16
 static uint32_t g_devs[MAX_DEV];
@@ -167,8 +172,8 @@ static void baseline(dev_t_ *d) {
 /* ---- IDirectInputDevice(2)A ---- */
 static void dv_QueryInterface(void) {
     uint32_t d1 = MEM32(A32(1));
-    /* IUnknown, IDirectInputDeviceA, IDirectInputDevice2A: one object */
-    if (d1 == 0 || d1 == 0x5944E680u || d1 == 0x5944E682u) { MEM32(A32(2)) = A32(0); MEM32(A32(0) + 4)++; RET(DI_OK, 3); }
+    /* IUnknown, IDirectInputDeviceA, IDirectInputDevice2A, IDirectInputDevice7A: one object */
+    if (d1 == 0 || d1 == 0x5944E680u || d1 == 0x5944E682u || d1 == 0x57D7C6BCu) { MEM32(A32(2)) = A32(0); MEM32(A32(0) + 4)++; RET(DI_OK, 3); }
     MEM32(A32(2)) = 0;
     RET(DIERR_NOINTERFACE, 3);
 }
@@ -259,6 +264,18 @@ static void dv_GetDeviceData(void) {                     /* (this, objsize, rgdo
         memset(hle_ptr(e), 0, sz);
         MEM32(e) = d->q[i].ofs, MEM32(e + 4) = d->q[i].data, MEM32(e + 8) = d->q[i].time, MEM32(e + 12) = d->q[i].seq;
     }
+    /* The game's pointer follows the window's: the whole way at once, in the
+     * first movement of this read along each axis. */
+    if (d->kind == MOUSE && !d->absolute && hle_dinput_follow_hook && !(flags & 1)) {
+        int moved[2] = { 0, 0 }, go;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t e = out + i * sz;
+            int axis = MEM32(e) == 4;
+            if (MEM32(e) != 0 && MEM32(e) != 4) continue;
+            if (moved[axis]) MEM32(e + 4) = 0;
+            else if (hle_dinput_follow_hook(axis, &go)) MEM32(e + 4) = (uint32_t)go, moved[axis] = 1;
+        }
+    }
     if (!(flags & 1)) {
         memmove(d->q, d->q + n, sizeof *d->q * (size_t)(d->qn - (int)n));
         d->qn -= (int)n;
@@ -284,7 +301,7 @@ static void dv_SetDataFormat(void) {                     /* DIDATAFORMAT: size, 
 static void dv_SetEventNotification(void) { DEV(A32(0))->event = A32(1); RET(DI_OK, 2); }
 static void dv_SetCooperativeLevel(void) {             /* (this, hwnd, flags): DISCL_EXCLUSIVE is 1 */
     T("SetCooperativeLevel %X\n", A32(2));
-    DEV(A32(0))->exclusive = (A32(2) & 1) != 0;
+    DEV(A32(0))->exclusive = (A32(2) & 1) != 0 && !hle_dinput_follow_hook;
     relative();
     RET(DI_OK, 3);
 }
@@ -312,7 +329,7 @@ static void dv_no5(void) { RET(DIERR_UNSUPPORTED, 5); }
 /* ---- IDirectInput(2)A ---- */
 static void di_QueryInterface(void) {
     uint32_t d1 = MEM32(A32(1));
-    if (d1 == 0 || d1 == 0x89521360u || d1 == 0x5944E662u) { MEM32(A32(2)) = A32(0); MEM32(A32(0) + 4)++; RET(DI_OK, 3); }
+    if (d1 == 0 || d1 == 0x89521360u || d1 == 0x5944E662u || d1 == 0x9A4CB684u) {   /* IUnknown, IDirectInputA, 2A, 7A */ MEM32(A32(2)) = A32(0); MEM32(A32(0) + 4)++; RET(DI_OK, 3); }
     MEM32(A32(2)) = 0;
     RET(DIERR_NOINTERFACE, 3);
 }
@@ -321,21 +338,23 @@ static void di_Release(void) {
     if (!n) hle_com_free(self);
     RET(n, 1);
 }
-static void di_CreateDevice(void) {                      /* (this, guid, &device, outer) */
-    uint32_t d1 = MEM32(A32(1));
+static uint32_t create_device(uint32_t guid, uint32_t out) {
+    uint32_t d1 = MEM32(guid);
     int kind = d1 == 0x6F1D2B60u ? MOUSE : d1 == 0x6F1D2B61u ? KEYBOARD : 0;
-    if (!kind) { MEM32(A32(2)) = 0; RET(DIERR_DEVICENOTREG, 4); }
+    if (!kind) { MEM32(out) = 0; return DIERR_DEVICENOTREG; }
     dev_t_ *d = (dev_t_ *)hle_alloc(sizeof *d);
     d->kind = kind;
     baseline(d);
     uint32_t o = hle_com_new(g_vt_dev, 12);
     MEM32(o + 8) = hle_va(d);
-    MEM32(A32(2)) = o;
+    MEM32(out) = o;
     for (int i = 0; i < MAX_DEV; i++) if (!g_devs[i]) { g_devs[i] = o; break; }
     hle_input_hook = arrived;
     T("CreateDevice: the %s -> 0x%08X\n", kind == MOUSE ? "mouse" : "keyboard", o);
-    RET(DI_OK, 4);
+    return DI_OK;
 }
+static void di_CreateDevice(void) { uint32_t r = create_device(A32(1), A32(2)); RET(r, 4); }      /* (this, guid, &device, outer) */
+static void di_CreateDeviceEx(void) { uint32_t r = create_device(A32(1), A32(3)); RET(r, 5); }    /* (this, guid, iid, &device, outer): every face is the one object */
 static void di_EnumDevices(void) {                       /* (this, type, callback, ctx, flags) */
     uint32_t type = A32(1) & 0xFF, mark = hle_scratch_mark(), p = hle_scratch(0x244);
     for (int kind = MOUSE; kind <= KEYBOARD; kind++) {
@@ -358,7 +377,8 @@ static void vtables(void) {
         { "IDirectInputA::Release", di_Release }, { "IDirectInputA::CreateDevice", di_CreateDevice },
         { "IDirectInputA::EnumDevices", di_EnumDevices }, { "IDirectInputA::GetDeviceStatus", di_GetDeviceStatus },
         { "IDirectInputA::RunControlPanel", dv_ok3 }, { "IDirectInputA::Initialize", dv_ok3 },
-        { "IDirectInput2A::FindDevice", di_FindDevice }, { 0, 0 } };
+        { "IDirectInput2A::FindDevice", di_FindDevice },
+        { "IDirectInput7A::CreateDeviceEx", di_CreateDeviceEx }, { 0, 0 } };
     static const win32hle_shim dv[] = {
         { "IDirectInputDeviceA::QueryInterface", dv_QueryInterface }, { "IDirectInputDeviceA::AddRef", hle_com_AddRef },
         { "IDirectInputDeviceA::Release", dv_Release }, { "IDirectInputDeviceA::GetCapabilities", dv_GetCapabilities },
@@ -375,7 +395,9 @@ static void vtables(void) {
         { "IDirectInputDevice2A::GetEffectInfo", dv_no3 }, { "IDirectInputDevice2A::GetForceFeedbackState", dv_no2 },
         { "IDirectInputDevice2A::SendForceFeedbackCommand", dv_no2 },
         { "IDirectInputDevice2A::EnumCreatedEffectObjects", dv_ok4 }, { "IDirectInputDevice2A::Escape", dv_no2 },
-        { "IDirectInputDevice2A::Poll", dv_none1 }, { "IDirectInputDevice2A::SendDeviceData", dv_no5 }, { 0, 0 } };
+        { "IDirectInputDevice2A::Poll", dv_none1 }, { "IDirectInputDevice2A::SendDeviceData", dv_no5 },
+        /* IDirectInputDevice7A: effects in a file */
+        { "IDirectInputDevice7A::EnumEffectsInFile", dv_no5 }, { "IDirectInputDevice7A::WriteEffectToFile", dv_no5 }, { 0, 0 } };
     g_vt_di = hle_com_vtable(di);
     g_vt_dev = hle_com_vtable(dv);
     (void)dv_ok2;
@@ -388,7 +410,15 @@ static void x_DirectInputCreateA(void) {                 /* (hinst, version, &ou
     RET(DI_OK, 4);
 }
 
+static void x_DirectInputCreateEx(void) {                /* (hinst, version, iid, &out, outer): one object is every face */
+    vtables();
+    T("DirectInputCreateEx version %X, interface %08X\n", A32(1), MEM32(A32(2)));
+    MEM32(A32(3)) = hle_com_new(g_vt_di, 12);
+    RET(DI_OK, 5);
+}
+
 const win32hle_shim win32hle_dinput[] = {
+    { "DirectInputCreateEx", x_DirectInputCreateEx },
     { "DirectInputCreateA", x_DirectInputCreateA }, { "DirectInputCreate", x_DirectInputCreateA },
     { 0, 0 }
 };

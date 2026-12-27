@@ -1,11 +1,14 @@
 # Plan and status
 
-The goal: Robin Hood: The Legend of Sherwood (GOG 1.1) as native code on Windows 11, built
-and installed in one step the way Jagged Alliance 2 is; then the Mac.
+The goal: Robin Hood: The Legend of Sherwood (GOG 1.1) as native code on Windows 11 and on Macs, built
+in one step the way Jagged Alliance 2 is.
 
-## State (2026-12-27)
+## State (2026-12-28)
 
-Steps 1 to 4 of `CLAUDE.md` are done on Windows: the first mission runs. The user
+The first mission runs on Windows and on the Mac. The Mac has all the Windows version has; so far only scripts have
+seen it: `docs/mac-port.md` has the checks, and what came out differently.
+
+Windows: steps 1 to 4 of `CLAUDE.md` are done. The user
 played it in a window on 2026-12-27: sound, movies and the mission work. They found old pointers left
 in the menu and the letters, a black window at the start and no Esc in the movie. All three were fixed the
 same day and the user confirmed the fixed build: no traces, sound and video, scrolling the map.
@@ -29,8 +32,12 @@ mission, any other mission, a long session.
 
 Next:
 
-1. The user plays it in a window: the list above.
-2. The Mac: `docs/mac-port.md` has the steps, what is missing and what to copy from which project.
+1. The user plays it, on Windows and on the Mac: the list above, and whether the sound is right on the Mac. A sword fight
+   works on the Mac, by script.
+2. Windows: build once with the Mac's changes. `recomp_types.h` changed (only its part for other processors), so the PC compiles
+   the whole game again.
+3. The commit of the Mac version: `build-mac.sh` has to be executable in Git, which a checkout on Windows does not keep by itself:
+   `git add --chmod=+x build-mac.sh`.
 
 ## Does it exist already?
 
@@ -46,8 +53,8 @@ found. A team ports it to Amiga-compatible Apollo hardware. GitHub was not searc
   0x00643885, no relocations, no TLS, not packed (.text entropy 6.55). Static CRT.
 - `Robin Hood.exe` (2010, uses `SDL.dll` 1.2 and the VC90 runtime) is GOG's launcher. The
   GOG task starts `Game.exe` itself, so neither it nor SDL is needed.
-- `Fmod.dll` 3.6 is packed with UPX. It is loaded natively on Windows; a Mac needs FMOD's
-  45 calls written (`docs/mac-port.md`, step 4).
+- `Fmod.dll` 3.6 is packed with UPX. It is loaded natively on Windows; on a Mac its 45 calls are
+  `win32hle/fmod.c` (`docs/mac-port.md`).
 - `ddraw.dll` + `dxcfg.exe`: GOG's DirectX wrapper. The host should load Windows' own, as
   for Jagged Alliance 2.
 
@@ -265,13 +272,13 @@ From Jagged Alliance 2's, with these differences, which its own could use too:
 
 ## The toolkit
 
-`pcrecomp/` is Jagged Alliance 2's copy at its `22db2fd`, the newest: compared file by file
+`pcrecomp/` started as Jagged Alliance 2's copy at its `22db2fd`, then the newest: compared file by file
 with those of Desperados, Dungeon Siege, The Longest Journey, Commandos and Dune 2000, no
 file exists only in another copy. Dune 2000's `native32.c` has 114 lines of its own, among them a
 wait in `Flip` (60 a second, `DDW_FLIP_HZ`) for a game that paces itself on the screen: look
 there first if this one runs too fast. 
 
-Local fixes, to go to the other projects and upstream, all in `runtime/native32`:
+Local fixes, to go to the other projects and upstream. For Windows, all in `runtime/native32`:
 
 1. `DirectInputCreateEx`: the ANSI interfaces it makes (`IDirectInput2A`, `7A`) are wrapped like
    `DirectInputCreate`'s, and `IDirectInput7::CreateDeviceEx` is hooked, so the stand-in for test
@@ -297,3 +304,28 @@ Local fixes, to go to the other projects and upstream, all in `runtime/native32`
    need the change; if one ever turns black once installed, look here first.
 6. `native32_input_shared(follow, press)` in `dinput32.c`: a game that takes the mouse for itself shares it ("The mouse was
    held" above). Off unless the host asks. `present_hooks.draws_pointer` goes with it.
+
+For the Mac, in `runtime/win32hle` where nothing else is said. Of these files the Windows build reads only that of 1:
+
+1. `recomp32/recomp_types.h`: `CPUID` on a processor that is no x86 answers as a Pentium III. It answered nothing, and the
+   registers kept what they had: the Options showed a processor without a name, at 0 MHz.
+2. `fmod.c`, new: FMOD 3's samples, streams and channels. Its music modules, DSP units and 3D sound are not there.
+3. `ddraw.c`, `ddraw_int.h`: `IDirectDraw7` and its surfaces, `DirectDrawEnumerateExA`, from Dungeon Siege (without Direct3D 7). The
+   second value of a colour key counts only with `DDCKEY_COLORSPACE`.
+4. `dinput.c`: DirectInput 7 (`DirectInputCreateEx`, `CreateDeviceEx`). `hle_dinput_follow_hook`: the game's pointer follows the
+   Mac's, and no mouse is exclusive.
+5. `eh_hle.c` in place of `eh.c`, with its hooks in `host_lite.c` and `kernel32_crt.c`: C++ exceptions, from Dungeon Siege.
+6. `gdidc.c`: `TextOutW`, `GetTextExtentPoint32W`, `DrawTextW`, `SetMapMode`. `user32.c`: `MapVirtualKeyExA`, `GetKeyboardLayout`, `DestroyIcon`;
+   `ToAscii` knows the letters Alt gives in the Polish programmers' layout, when the code page is 1250. `avifil32.c`, new: refuses.
+7. `kernel32_crt.c`, `host_lite.c`, `guest_mem.c`: `TerminateThread` (the thread ends where it next takes the machine) and
+   `ReadProcessMemory`.
+8. `bink.c`: `BinkWait` rests for a millisecond when it answers "not yet". This game asks without a pause: a core was busy, and
+   Esc hardly got through.
+9. `hle_path.c`: `hle_path_hook`, another file read in place of one of the game's.
+10. `screen.c`, `win32hle.h`: `hle_screen_pointer`, the desktop's pointer counted from the window's corner, also outside it. A button
+    pressed beside the picture is not passed on when the mouse is free.
+11. `apphost.c`, `apphost.h`, `screen.c`, `wsock32.c`: Commandos' work of the same day, a port's own lines in the settings menu and
+    the top bar (`.menu`, `apphost_set`). New for tests: `drag X Y X Y ...`, `hold X Y`, `drop X Y`,
+    `down KEY`, `up KEY`, `point X Y`, `tap`.
+12. `tools/macport/macport.py`: `app --skip`, `--add`; the icon and the question about the network come from the exe the app
+    really has; the smoke test's report names `[game] FATAL` too.

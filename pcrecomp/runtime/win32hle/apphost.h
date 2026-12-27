@@ -55,7 +55,15 @@ typedef struct apphost_game {
     const char *usage;          /* a line on the port's own options, or NULL */
     int console;                /* a console program: no window, its text on the terminal */
     const char *scale;          /* the scaling (--scale) until the player picks one; NULL: sharp */
+    /* A port's own lines in the picture's settings, the popup and the top bar both
+     * (8 at most, with submenus). Their ids are APPHOST_MENU and up, and the port
+     * keeps their check marks itself. menu_chosen, on the game's thread, gets the
+     * id of the one that was picked. */
+    hle_menu_item_t *menu;
+    int menu_n;
+    void (*menu_chosen)(int id);
 } apphost_game;
+#define APPHOST_MENU 1000
 
 int apphost_main(const apphost_game *game, int argc, char **argv);
 
@@ -63,6 +71,11 @@ int apphost_main(const apphost_game *game, int argc, char **argv);
 extern const apphost_game *apphost;   /* the game being run */
 extern char apphost_game_dir[1024];   /* the host folder that is C:\ */
 extern char apphost_cd_dir[1024];     /* the disc folder that is D:\, or "" */
+extern char apphost_own_dir[1024];    /* where the host keeps its own files: --data, or beside the program */
+/* A port's own settings, kept with the picture's in <id>.window. From setup on. */
+const char *apphost_setting(const char *name);              /* NULL: never set */
+void apphost_set(const char *name, const char *value);      /* and written now */
+void apphost_note(const char *note);                        /* a word in the window's title, for a while */
 int  apphost_frame_bmp(const char *file);   /* the picture now, as a 24-bit .bmp; 0 if there is none yet */
 
 #endif /* WIN32HLE_APPHOST_H */

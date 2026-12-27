@@ -161,6 +161,7 @@ static void w_bind(void) {                               /* (s, addr, len) */
     RET(0, 3);
 }
 #define CONNECT_MS 21000                                 /* Windows gives up on an address nobody answers at; macOS takes 75 s */
+void (*hle_ws_connect_hook)(uint32_t ip, unsigned port);
 static void w_connect(void) {
     struct sockaddr_in a;
     int fd = fd_of(A32(0)), wait = blocks(fd), e = 0;
@@ -179,6 +180,7 @@ static void w_connect(void) {
         }
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
     }
+    if (hle_ws_connect_hook && (!e || e == EINPROGRESS)) hle_ws_connect_hook(a.sin_addr.s_addr, ntohs(a.sin_port));
     if (e) {
         g_wsa_error = e == EINPROGRESS ? WSAEWOULDBLOCK : e == ECONNREFUSED ? WSAECONNREFUSED : wsa_errno(e);
         RET(SOCKET_ERROR, 3);

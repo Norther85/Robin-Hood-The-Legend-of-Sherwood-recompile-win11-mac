@@ -650,6 +650,7 @@ static void g_DPtoLP(void) {                             /* (hdc, pts, n) */
     RET(1, 3);
 }
 static void g_SetGraphicsMode(void) { RET(1u, 2); }
+static void g_SetMapMode(void) { RET(1u, 2); }           /* MM_TEXT, a unit a pixel: the one mode there is */
 static void g_ModifyWorldTransform(void) { RET(1, 3); }
 
 /* ---- text ---- */
@@ -676,15 +677,29 @@ static int wide_text(const font_t *f, TTF_Font *t, const char *s, int n, uint16_
     out[k] = 0;
     return k;
 }
+/* The same for text that is UTF-16 already (the W functions). */
+static int copy_text(TTF_Font *t, uint32_t s, int n, uint16_t *out, int room) {
+    int k = 0;
+    for (; k < n && k < room - 1; k++) {
+        uint16_t c = MEM16(s + 2u * (uint32_t)k), symbol = (uint16_t)(0xF000 | c);
+        out[k] = c > ' ' && c < 0x100 && !TTF_GlyphIsProvided(t, c) && TTF_GlyphIsProvided(t, symbol) ? symbol : c;
+    }
+    out[k] = 0;
+    return k;
+}
+static int guest_text(const font_t *f, TTF_Font *t, uint32_t s, int wide, int n, uint16_t *out, int room) {
+    return wide ? copy_text(t, s, n, out, room) : wide_text(f, t, (const char *)hle_ptr(s), n, out, room);
+}
+static int guest_len(uint32_t s, int wide) { int n = 0; if (!wide) return (int)strlen((const char *)hle_ptr(s)); while (MEM16(s + 2u * (uint32_t)n)) n++; return n; }
 
-static void g_GetTextExtentPoint32A(void) {              /* (hdc, text, n, &SIZE) */
+static void text_extent(int wide) {                      /* (hdc, text, n, &SIZE) */
     dc_t *d = DC(A32(0));
     font_t *f = FONT(d ? d->font : SYSTEM_FONT);
     TTF_Font *t = ttf_of(f);
     int n = (int)A32(2), w = 6 * n, h = 13;
     if (t && n > 0) {
         uint16_t buf[1024];
-        n = wide_text(f, t, ASTR(1), n, buf, 1024);
+        n = guest_text(f, t, A32(1), wide, n, buf, 1024);
         TTF_SizeUNICODE(t, buf, &w, &h);
         w = scaled(w, hscale(f, t));
         if (f->synth_bold) w += n;                       /* a pixel more per character */
@@ -694,6 +709,8 @@ static void g_GetTextExtentPoint32A(void) {              /* (hdc, text, n, &SIZE
     if (A32(3)) MEM32(A32(3)) = (uint32_t)w, MEM32(A32(3) + 4) = (uint32_t)h;
     RET(1, 4);
 }
+static void g_GetTextExtentPoint32A(void) { text_extent(0); }
+static void g_GetTextExtentPoint32W(void) { text_extent(1); }
 static void g_GetTextMetricsA(void) {                    /* TEXTMETRICA */
     dc_t *d = DC(A32(0));
     font_t *f = FONT(d ? d->font : SYSTEM_FONT);
@@ -820,10 +837,14 @@ static uint8_t *text_ink(const font_t *f, TTF_Font *t, const uint16_t *buf, int 
     return ink;
 }
 
-static void text_out(uint32_t hdc, int32_t x0, int32_t y0, const char *text, int n);
+static void text_out(uint32_t hdc, int32_t x0, int32_t y0, uint32_t text, int wide, int n);
 static void rectfill(dc_t *d, int l, int t, int r, int b, uint32_t cr);
 static void g_TextOutA(void) {                           /* (hdc, x, y, text, n) */
-    text_out(A32(0), (int32_t)A32(1), (int32_t)A32(2), (const char *)APTR(3), (int)A32(4));
+    text_out(A32(0), (int32_t)A32(1), (int32_t)A32(2), A32(3), 0, (int)A32(4));
+    RET(1, 5);
+}
+static void g_TextOutW(void) {
+    text_out(A32(0), (int32_t)A32(1), (int32_t)A32(2), A32(3), 1, (int)A32(4));
     RET(1, 5);
 }
 /* (hdc, x, y, options, &rect, text, n, &dx): the rectangle is filled with the
@@ -834,17 +855,17 @@ static void g_ExtTextOutA(void) {
         uint32_t rc = A32(4);
         rectfill(d, (int)MEM32(rc), (int)MEM32(rc + 4), (int)MEM32(rc + 8), (int)MEM32(rc + 12), d->bk);
     }
-    if (A32(5) && (int)A32(6) > 0) text_out(A32(0), (int32_t)A32(1), (int32_t)A32(2), (const char *)APTR(5), (int)A32(6));
+    if (A32(5) && (int)A32(6) > 0) text_out(A32(0), (int32_t)A32(1), (int32_t)A32(2), A32(5), 0, (int)A32(6));
     RET(1, 8);
 }
-static void text_out(uint32_t hdc, int32_t x0, int32_t y0, const char *text, int n) {
+static void text_out(uint32_t hdc, int32_t x0, int32_t y0, uint32_t text, int wide, int n) {
     dc_t *d = DC(hdc);
     if (!d || !d->px || n <= 0 || (d->bpp != 16 && d->bpp != 32)) return;
     font_t *f = FONT(d->font);
     TTF_Font *t = ttf_of(f);
     if (!t) return;
     uint16_t buf[1024];
-    n = wide_text(f, t, text, n, buf, 1024);
+    n = guest_text(f, t, text, wide, n, buf, 1024);
     int iw, ih;
     uint8_t *ink = text_ink(f, t, buf, n, &iw, &ih);
     if (!ink) return;
@@ -941,23 +962,23 @@ static void text_run(dc_t *d, const layout_t *o, const uint16_t *s, int n, int x
     }
     free(ink);
 }
-static void g_DrawTextA(void) {                          /* (hdc, text, n, &RECT, format) -> the text's height */
+static void draw_text(int wide) {                        /* (hdc, text, n, &RECT, format) -> the text's height */
     dc_t *d = DC(A32(0));
-    const char *text = ASTR(1);
+    uint32_t text = A32(1);
     int n = (int)A32(2), widest = 0;
     uint32_t rc = A32(3);
     layout_t o = { .f = FONT(d ? d->font : SYSTEM_FONT), .fmt = (int)A32(4) };
     if (!text || !rc) RET(0, 5);
-    if (n < 0) n = (int)strlen(text);
+    if (n < 0) n = guest_len(text, wide);
     int l = (int)MEM32(rc), top = (int)MEM32(rc + 4), r = (int)MEM32(rc + 8), b = (int)MEM32(rc + 12);
-    if (win32hle_trace) fprintf(stderr, "[gdi] DrawTextA(\"%.*s\", %d,%d-%d,%d, 0x%X) in %s, color %06X\n", n, text, l, top, r, b, (unsigned)o.fmt, o.f->face, d ? d->text : 0);
+    if (win32hle_trace) fprintf(stderr, "[gdi] DrawText%s(\"%.*s\", %d,%d-%d,%d, 0x%X) in %s, color %06X\n", wide ? "W" : "A", wide ? 0 : n, (const char *)hle_ptr(text), l, top, r, b, (unsigned)o.fmt, o.f->face, d ? d->text : 0);
     if (!(o.t = ttf_of(o.f))) {                          /* no font on this machine: a guess at the size */
         if (o.fmt & DT_CALCRECT) MEM32(rc + 8) = (uint32_t)(l + n * 6), MEM32(rc + 12) = (uint32_t)(top + 13);
         RET(13, 5);
     }
     o.sx = hscale(o.f, o.t), o.room = r - l;
     uint16_t *s = (uint16_t *)malloc(((size_t)n + 1) * 2);
-    n = wide_text(o.f, o.t, text, n, s, n + 1);
+    n = guest_text(o.f, o.t, text, wide, n, s, n + 1);
     if (!(o.fmt & DT_NOPREFIX)) {                        /* '&' marks a menu letter, "&&" is one; the letter's line is not drawn */
         int k = 0;
         for (int i = 0; i < n; i++) if (s[i] != '&' || (++i < n)) s[k++] = s[i];
@@ -993,6 +1014,8 @@ static void g_DrawTextA(void) {                          /* (hdc, text, n, &RECT
     if (o.fmt & DT_CALCRECT) MEM32(rc + 8) = (uint32_t)(l + widest), MEM32(rc + 12) = (uint32_t)(n ? y : top);
     RET((uint32_t)(y - from), 5);
 }
+static void g_DrawTextA(void) { draw_text(0); }
+static void g_DrawTextW(void) { draw_text(1); }
 
 /* ---- drawing ---- */
 static void rectfill(dc_t *d, int l, int t, int r, int b, uint32_t cr) {
@@ -1111,6 +1134,8 @@ const win32hle_shim win32hle_gdidc[] = {
     { "GetBkMode", g_GetBkMode }, { "SetViewportOrgEx", g_SetViewportOrgEx }, { "SetWindowOrgEx", g_SetWindowOrgEx },
     { "DPtoLP", g_DPtoLP }, { "SetGraphicsMode", g_SetGraphicsMode }, { "ModifyWorldTransform", g_ModifyWorldTransform },
     { "GetTextExtentPoint32A", g_GetTextExtentPoint32A }, { "GetTextExtentPointA", g_GetTextExtentPoint32A },
+    { "GetTextExtentPoint32W", g_GetTextExtentPoint32W }, { "GetTextExtentPointW", g_GetTextExtentPoint32W },
+    { "TextOutW", g_TextOutW }, { "DrawTextW", g_DrawTextW }, { "SetMapMode", g_SetMapMode },
     { "GetTextMetricsA", g_GetTextMetricsA }, { "TextOutA", g_TextOutA }, { "ExtTextOutA", g_ExtTextOutA },
     { "DrawTextA", g_DrawTextA },
     { 0, 0 }

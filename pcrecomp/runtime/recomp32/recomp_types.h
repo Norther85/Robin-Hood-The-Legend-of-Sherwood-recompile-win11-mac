@@ -1240,7 +1240,14 @@ static inline void CPUID_impl(uint32_t eax_val, uint32_t ebx_val, uint32_t ecx_v
     if (eax_val == 7 && ecx_val == 0) g_ebx &= g_cpuid_ebx7;
     (void)ebx_val; (void)edx_val;
 #else
-    (void)eax_val; (void)ebx_val; (void)ecx_val; (void)edx_val;
+    /* No x86 to ask (a Mac's arm64): a Pentium III, with what the lifter has of it:
+     * FPU, time stamp counter, CMPXCHG8B, CMOV, MMX. Unanswered, the registers kept
+     * what they had, and Robin Hood's Options showed a processor without a name, at 0 MHz. */
+    g_eax = g_ebx = g_ecx = g_edx = 0;
+    if (eax_val == 0) g_eax = 2, g_ebx = 0x756E6547u, g_edx = 0x49656E69u, g_ecx = 0x6C65746Eu;   /* GenuineIntel */
+    else if (eax_val == 1) g_eax = g_cpuid_signature ? g_cpuid_signature : 0x683u, g_edx = 0x00808111u & g_cpuid_edx1;
+    else if (eax_val == 0x80000000u) g_eax = 0x80000000u;
+    (void)ebx_val; (void)ecx_val; (void)edx_val;
 #endif
 }
 

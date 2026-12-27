@@ -2166,7 +2166,7 @@ static void u_mouse_event(void) {
     if (f & 0x0800u) hle_input_wheel((int)A32(3));
     RETV(5);
 }
-static void u_MapVirtualKeyA(void) {                     /* (code, type) */
+static uint32_t map_key(uint32_t code, uint32_t type) {
     static const uint8_t scan_of[256] = {
         [0x08] = 0x0E, [0x09] = 0x0F, [0x0D] = 0x1C, [0x10] = 0x2A, [0x11] = 0x1D, [0x12] = 0x38, [0x1B] = 0x01, [0x20] = 0x39,
         ['1'] = 2, ['2'] = 3, ['3'] = 4, ['4'] = 5, ['5'] = 6, ['6'] = 7, ['7'] = 8, ['8'] = 9, ['9'] = 10, ['0'] = 11,
@@ -2176,15 +2176,17 @@ static void u_MapVirtualKeyA(void) {                     /* (code, type) */
         [0x70] = 0x3B, [0x71] = 0x3C, [0x72] = 0x3D, [0x73] = 0x3E, [0x74] = 0x3F, [0x75] = 0x40, [0x76] = 0x41, [0x77] = 0x42,
         [0x78] = 0x43, [0x79] = 0x44, [0x7A] = 0x57, [0x7B] = 0x58, [0x25] = 0x4B, [0x26] = 0x48, [0x27] = 0x4D, [0x28] = 0x50,
         [0x2D] = 0x52, [0x2E] = 0x53, [0x24] = 0x47, [0x23] = 0x4F, [0x21] = 0x49, [0x22] = 0x51 };
-    uint32_t code = A32(0), type = A32(1);
-    if (type == 0) RET(scan_of[code & 0xFF], 2);         /* VK -> scan */
-    if (type == 1) { for (int i = 0; i < 256; i++) if (scan_of[i] == code && code) RET((uint32_t)i, 2); RET(0, 2); }   /* scan -> VK */
+    if (type == 0) return scan_of[code & 0xFF];         /* VK -> scan */
+    if (type == 1) { for (int i = 0; i < 256; i++) if (scan_of[i] == code && code) return (uint32_t)i; return 0; }   /* scan -> VK */
     /* VK -> its character, unshifted: a letter's is its capital, whatever the
      * Shift and Caps Lock (Commandos looks its shortcut keys up as 'C', 'S',
      * 'H': given 'c' it found none, and they did nothing) */
-    if (type == 2) RET(code >= 'A' && code <= 'Z' ? code : (uint32_t)vk_char(code, 0) & 0xFFu, 2);
-    RET(0, 2);
+    if (type == 2) return code >= 'A' && code <= 'Z' ? code : (uint32_t)vk_char(code, 0) & 0xFFu;
+    return 0;
 }
+static void u_MapVirtualKeyA(void) { RET(map_key(A32(0), A32(1)), 2); }
+static void u_MapVirtualKeyExA(void) { RET(map_key(A32(0), A32(1)), 3); }   /* (code, type, layout): there is one layout */
+static void u_GetKeyboardLayout(void) { RET(hle_code_page == 1250 ? 0x04150415u : 0x04090409u, 1); }   /* (thread) */
 static void u_GetKeyNameTextA(void) {                    /* (lParam, buf, n) */
     static const char *const names[] = { [0x01] = "Esc", [0x0E] = "Backspace", [0x0F] = "Tab", [0x1C] = "Enter", [0x1D] = "Ctrl",
         [0x2A] = "Shift", [0x36] = "Right Shift", [0x38] = "Alt", [0x39] = "Space", [0x3A] = "Caps Lock",
@@ -2202,9 +2204,19 @@ static void u_GetKeyNameTextA(void) {                    /* (lParam, buf, n) */
     snprintf(ASTR(1), A32(2), "%s", tmp);
     RET((uint32_t)strlen(ASTR(1)), 3);
 }
+/* The letters Alt (a Mac's Option) gives in the Polish programmers' layout, the one
+ * u_GetKeyboardLayout names where the code page is 1250. */
+static int vk_polish(uint32_t vk, int shift) {
+    static const uint8_t t[][3] = { { 'A', 0xB9, 0xA5 }, { 'C', 0xE6, 0xC6 }, { 'E', 0xEA, 0xCA }, { 'L', 0xB3, 0xA3 }, { 'N', 0xF1, 0xD1 },
+                                    { 'O', 0xF3, 0xD3 }, { 'S', 0x9C, 0x8C }, { 'X', 0x9F, 0x8F }, { 'Z', 0xBF, 0xAF } };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) if (t[i][0] == vk) return t[i][1 + (shift != 0)];
+    return 0;
+}
 static void u_ToAscii(void) {                            /* (vk, scan, keystate, &out, flags) */
     const uint8_t *ks = (const uint8_t *)APTR(2);
-    int c = vk_char(A32(0), ks && (ks[VK_SHIFT] & 0x80));
+    int shift = ks && (ks[VK_SHIFT] & 0x80), alt = ks && (ks[VK_MENU] & 0x80);
+    int c = alt && hle_code_page == 1250 ? vk_polish(A32(0), shift) : 0;
+    if (!c) c = vk_char(A32(0), shift);
     if (!c || !A32(3)) RET(0, 5);
     MEM16(A32(3)) = (uint16_t)c;
     RET(1, 5);
@@ -2299,6 +2311,7 @@ static void u_GetSystemMetrics(void) {
 
 /* resources the presenter does not draw: handles that are not NULL */
 static void u_LoadIconA(void)        { RET(0x1C000001u, 2); }
+static void u_DestroyIcon(void)      { RET(1, 1); }
 /* Cursors from the guest's own resources: a 32x32 monochrome cursor, as the
  * Westwood games ship, is kept as its masks so screen.c can show it. Any
  * other cursor (a system one, colour, another size) is the stand-in handle,
@@ -2629,7 +2642,7 @@ const win32hle_shim win32hle_user32[] = {
     { "EqualRect", u_EqualRect },
     { "IsRectEmpty", u_IsRectEmpty }, { "IntersectRect", u_IntersectRect }, { "UnionRect", u_UnionRect },
     { "AdjustWindowRect", u_AdjustWindowRect }, { "AdjustWindowRectEx", u_AdjustWindowRectEx },
-    { "FindWindowA", u_FindWindowA }, { "FindWindowExA", u_FindWindowExA }, { "LoadIconA", u_LoadIconA }, { "LoadCursorA", u_LoadCursorA },
+    { "FindWindowA", u_FindWindowA }, { "FindWindowExA", u_FindWindowExA }, { "LoadIconA", u_LoadIconA }, { "DestroyIcon", u_DestroyIcon }, { "LoadCursorA", u_LoadCursorA },
     { "LoadImageA", u_LoadImageA }, { "LoadBitmapA", u_LoadBitmapA }, { "LoadAcceleratorsA", u_LoadAcceleratorsA },
     { "LoadMenuA", u_LoadMenuA }, { "TranslateAcceleratorA", u_TranslateAcceleratorA },
     { "CreateMenu", u_CreateMenu }, { "CreatePopupMenu", u_CreatePopupMenu }, { "DestroyMenu", u_DestroyMenu },
@@ -2691,7 +2704,8 @@ const win32hle_shim win32hle_user32[] = {
     { "GetNextDlgTabItem", u_GetNextDlgTabItem },
     { "SetTimer", u_SetTimer }, { "KillTimer", u_KillTimer },
     { "GetKeyState", u_GetKeyState }, { "GetAsyncKeyState", u_GetAsyncKeyState },
-    { "GetKeyboardState", u_GetKeyboardState }, { "MapVirtualKeyA", u_MapVirtualKeyA },
+    { "GetKeyboardState", u_GetKeyboardState }, { "MapVirtualKeyA", u_MapVirtualKeyA }, { "MapVirtualKeyExA", u_MapVirtualKeyExA },
+    { "GetKeyboardLayout", u_GetKeyboardLayout },
     { "GetKeyNameTextA", u_GetKeyNameTextA }, { "ToAscii", u_ToAscii },
     { "CharToOemBuffA", u_CharToOemBuffA }, { "OemToCharBuffA", u_OemToCharBuffA },
     { "CharUpperA", u_CharUpperA }, { "CharLowerA", u_CharLowerA },
