@@ -63,11 +63,9 @@ def main():
     out = os.path.join(ROOT, 'work', 'rebased')
     os.makedirs(out, exist_ok=True)
     for name, base in MODULES.items():
-        src = find(game, name)
         # An installed recomp: the original exe is kept beside it (build.ps1).
         orig = os.path.join(game, os.path.splitext(name)[0] + '.original.exe')
-        if os.path.exists(orig):
-            src = orig
+        src = orig if os.path.exists(orig) else find(game, name)
         raw = open(src, 'rb').read()
         digest = hashlib.sha256(raw).hexdigest()
         if KNOWN.get(name) and digest != KNOWN[name]:

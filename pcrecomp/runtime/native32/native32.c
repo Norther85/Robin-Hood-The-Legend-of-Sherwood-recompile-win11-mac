@@ -1613,11 +1613,23 @@ static HRESULT WINAPI dd_surf2(void* s, void* d, void** o, void* u) { return dd_
 static HRESULT WINAPI dd_surf4(void* s, void* d, void** o, void* u) { return dd_surf(2, s, d, o, u); }
 static HRESULT WINAPI dd_surf7(void* s, void* d, void** o, void* u) { return dd_surf(3, s, d, o, u); }
 
+/* Windows' compatibility engine (apphelp.dll) hooks the same slots of an exe it
+ * has flagged DWM8And16BitMitigation: one GOG's installer flags, or one Windows
+ * takes for an old game by itself. It does so again for every new DirectDraw object,
+ * over ours, and then turns a 16-bit SetDisplayMode into a 32-bit one: Robin Hood
+ * showed a black picture once installed as Game.exe. The stand-in screen needs no
+ * such help: ours goes back on top and calls the function first found there. */
+static int dd_shimmed(void* fn) {
+    HMODULE m = NULL;
+    return GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              (const char*)fn, &m) && m && m == GetModuleHandleA("apphelp.dll");
+}
 static void dd_patch(void** slot, void* mine, void** real) {
     DWORD old;
-    if (*slot == mine || (*real && *slot != *real)) return;   /* done, or a vtable not ours */
+    if (*slot == mine) return;                                             /* done */
+    if (*real && *slot != *real && !(g_ddw && dd_shimmed(*slot))) return;  /* a vtable not ours */
     if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) {
-        *real = *slot;
+        if (!*real) *real = *slot;
         *slot = mine;
         VirtualProtect(slot, sizeof(void*), old, &old);
     }

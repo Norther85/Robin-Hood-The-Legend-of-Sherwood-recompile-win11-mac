@@ -1,3 +1,6 @@
 # macOS cannot run a script with Windows line ends, and a checkout on a PC would give it those.
 *.sh text eol=lf
 *.command text eol=lf
+# And the Windows scripts theirs, also in a zip from GitHub.
+*.ps1 text eol=crlf
+*.cmd text eol=crlf

@@ -24,13 +24,15 @@ recompiled from the user's own copy, on Windows 11 and macOS.
 
 ## Pipeline
 
-From `robin-recomp\`:
+`.\build.ps1` in the root does it all and installs the result into the game's folder; test it on
+a copy (`-GameDir COPY`), or with `-NoInstall`. There is no `build-mac.sh` yet. Step by step, from
+`robin-recomp\`:
 
 ```powershell
 py -3 tools\rebase.py; py -3 tools\catalog.py; py -3 run_lift.py
 ```
 
-Then `.\build.cmd`. There is no `build.ps1` or `build-mac.sh` yet.
+Then `.\build.cmd` (the one in `robin-recomp\`).
 
 Hidden, silent test on a copy of the game: `build\robin.exe --run --headless --game COPY
 --control FILE --watchdog SECONDS`. Afterwards look in the log for `=== fault`, `ICALL: unresolved`

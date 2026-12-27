@@ -21,6 +21,7 @@ Checked by script, hidden and silent, on test copies (2026-12-27):
 | Saves | saved under a name, program started anew, loaded from the main menu |
 | Leaving | "Exit to windows" and the window's X both end the program |
 | F10 menu | while it is open the game's pointer stays still; its picture was not looked at |
+| Installer | from a clean copy of the repository with only the installers in `cd\`: 5 min 5 s. Polish installed: menu and briefing, with GOG's flags on. English installed: movie and menu. Installing again: 2 s, all stages skipped. An install cut short is repaired; it refuses while the game runs; after `-Restore` every file is as before but the game's `release.log` and the new save |
 | Polish edition | the same exe: menu, briefing and mission in Polish, with the Polish letters |
 
 Not checked: F10/F11/FSR on screen, a fight, finishing a
@@ -29,8 +30,7 @@ mission, any other mission, a long session.
 Next:
 
 1. The user plays it in a window: the list above.
-2. The function catalog against Ghidra's (REA): one missed function has already stopped a mission.
-3. `build.ps1`: check, build, install, restore. Then the Mac.
+2. The Mac.
 
 ## Does it exist already?
 
@@ -140,6 +140,38 @@ are in `tools/seeds/game.exe.manual-seeds.json`, which `catalog.py` reads. The o
 tables, text, and ten `__except` blocks of the C library (scope tables from 0x0067BE38), left out:
 they run only after a fault inside it.
 
+### Compared with Ghidra (12.2, 2026-12-27)
+
+No function has to be added. What was compared:
+
+- **Starts**: Ghidra has 18,678, and 6 are no entry of ours: 0x00621D80, 0x00621DB8, 0x00621E5C, 0x00621EF0,
+  0x00621F94 (0x00621E5C draws sprites) and 0x00647359 (C library).
+  Nothing refers to them: no reference in Ghidra, and their addresses occur nowhere in the file.
+- **Instructions**: of Ghidra's 747,484 all are in the lifted C but these six and `sub_005F8030`, which the host
+  writes. This is the comparison that counts: Ghidra had not listed 0x00496510, the one that crashed, as
+  a function either, but had its instructions.
+- **Jump tables**: 482 with 4,768 targets, all lifted.
+- **Pointers**: every code address in the data or in an instruction has an entry, but for text that looks like
+  one and the C library's `__except` blocks (above).
+- **What neither has**: 252 pieces, 18.5 KB: index tables of switches, and some 20 bits of code that nothing
+  points at or jumps to.
+- Not implemented by the lifter: `insd` (0x00498DC3, not a real instruction: a `ret` and padding read as an address) and
+  `fnstenv`/`fldenv` in 0x0064D0D6 and 0x0064D38E (C library), called only by way of 0x0064D649, one of the pieces
+  nothing reaches.
+
+This rules out a missing function as far as the file shows it. It says nothing about a wrongly
+translated instruction: only playing does. The scripts are in `work/` (`ghcov.py`, `ghrest.py`).
+
+## The installer (`build.ps1`)
+
+From Jagged Alliance 2's, with these differences, which its own could use too:
+
+- A stage's key holds the exe's contents, not its path. With the path the same game in another
+  folder was recompiled from the start, and `Substring($Root.Length)` fails on a path shorter than the
+  repository's (`C:\GOG Games\...`). Desperados and Dungeon Siege have the same line.
+- The installer is unpacked into `extract\<language>.part` and renamed when complete.
+- `-Installer` counts even when a game was already found; `-Language en|pl` picks the edition.
+
 ## The toolkit
 
 `pcrecomp/` is Jagged Alliance 2's copy at its `22db2fd`, the newest: compared file by file
@@ -163,4 +195,12 @@ Local fixes, to go to the other projects and upstream, all in `runtime/native32`
    it was two pictures ago, so a trail of pointers stayed in the menu and the letters. The test's `wave`
    shows it: thousands of wrong pixels in the menu with the copy, 0 with the exchange. Jagged Alliance 2 uses this same
    path: test it there before taking the change over.
-
+5. Windows' compatibility flag `DWM8And16BitMitigation` no longer blackens the picture (`dd_shimmed` in
+   `native32.c`). With it `apphelp.dll` hooks DirectDraw's method tables again for each new object, over the
+   host's hooks, and turns `SetDisplayMode(800, 600, 16)` into 32 bits. GOG's installer asks for that flag
+   for `game.exe` (`goggame-1207659008.info`), and Windows may set it by itself, so an installed copy was black where
+   `build\robin.exe` was not: test the installed exe, with
+   `__COMPAT_LAYER="DWM8And16BitMitigation 8And16BitAggregateBlts"` in the environment.
+   The other projects have not shown this: the user saw no black picture in any of them, though Windows has set the
+   same flag on this PC for Commandos' and Dune 2000's exe. Why they are spared was not looked into. They do not
+   need the change; if one ever turns black once installed, look here first.

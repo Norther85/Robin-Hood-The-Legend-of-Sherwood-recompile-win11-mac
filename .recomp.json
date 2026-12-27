@@ -18,5 +18,5 @@
       "link": "https://github.com/Norther85"
     }
   ],
-  "notes": "Robin Hood: The Legend of Sherwood as a native program for Windows 11 and macOS, made on your own computer from your own GOG copy; no game files are included. The English and Polish releases share one exe; its 33,367 functions recompile to C with 0 lift errors. On Windows the intro, the menus and the first mission run with sound; saving and loading were checked by script. Not checked: later missions. The Mac comes later."
+  "notes": "Robin Hood: The Legend of Sherwood as a native program for Windows 11 and macOS, made on your own computer from your own GOG copy; no game files are included. The English and Polish releases share one exe; its 33,367 functions recompile to C with 0 lift errors. On Windows the intro, the menus and the first mission run with sound; saving and loading were checked by script. One script builds and installs it. Not checked: later missions. The Mac comes later."
 }
